@@ -68,14 +68,19 @@ def request_response(
 
 def websocket_session(
     func: Callable[[WebSocket], Awaitable[None]],
+    ping_interval: float = 0,
+    ping_timeout: float = 0,
+    max_ping_fails: int = 3,
 ) -> ASGIApp:
-    """
-    Takes a coroutine `func(session)`, and returns an ASGI application.
-    """
-    # assert asyncio.iscoroutinefunction(func), "WebSocket endpoints must be async"
-
     async def app(scope: Scope, receive: Receive, send: Send) -> None:
-        session = WebSocket(scope, receive=receive, send=send)
+        session = WebSocket(
+            scope,
+            receive=receive,
+            send=send,
+            ping_interval=ping_interval,
+            ping_timeout=ping_timeout,
+            max_ping_fails=max_ping_fails,
+        )
 
         async def app(scope: Scope, receive: Receive, send: Send) -> None:
             await func(session)
@@ -298,20 +303,29 @@ class WebSocketRoute(BaseRoute):
         *,
         name: str | None = None,
         middleware: Sequence[Middleware] | None = None,
+        ping_interval: float = 0,
+        ping_timeout: float = 0,
+        max_ping_fails: int = 3,
     ) -> None:
         assert path.startswith("/"), "Routed paths must start with '/'"
         self.path = path
         self.endpoint = endpoint
         self.name = get_name(endpoint) if name is None else name
+        self.ping_interval = ping_interval
+        self.ping_timeout = ping_timeout
+        self.max_ping_fails = max_ping_fails
 
         endpoint_handler = endpoint
         while isinstance(endpoint_handler, functools.partial):
             endpoint_handler = endpoint_handler.func
         if inspect.isfunction(endpoint_handler) or inspect.ismethod(endpoint_handler):
-            # Endpoint is function or method. Treat it as `func(websocket)`.
-            self.app = websocket_session(endpoint)
+            self.app = websocket_session(
+                endpoint,
+                ping_interval=ping_interval,
+                ping_timeout=ping_timeout,
+                max_ping_fails=max_ping_fails,
+            )
         else:
-            # Endpoint is a class. Treat it as ASGI.
             self.app = endpoint
 
         if middleware is not None:
@@ -742,6 +756,16 @@ class Router:
         path: str,
         endpoint: Callable[[WebSocket], Awaitable[None]],
         name: str | None = None,
+        ping_interval: float = 0,
+        ping_timeout: float = 0,
+        max_ping_fails: int = 3,
     ) -> None:  # pragma: no cover
-        route = WebSocketRoute(path, endpoint=endpoint, name=name)
+        route = WebSocketRoute(
+            path,
+            endpoint=endpoint,
+            name=name,
+            ping_interval=ping_interval,
+            ping_timeout=ping_timeout,
+            max_ping_fails=max_ping_fails,
+        )
         self.routes.append(route)
