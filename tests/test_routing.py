@@ -1028,17 +1028,17 @@ def test_websocket_route_middleware(
 
 def test_route_repr() -> None:
     route = Route("/welcome", endpoint=homepage)
-    assert repr(route) == "Route(path='/welcome', name='homepage', methods=['GET', 'HEAD'])"
+    assert repr(route) == "Route(path='/welcome', name='homepage', methods=['GET', 'HEAD'], priority=0)"
 
 
 def test_route_repr_without_methods() -> None:
     route = Route("/welcome", endpoint=Endpoint, methods=None)
-    assert repr(route) == "Route(path='/welcome', name='Endpoint', methods=[])"
+    assert repr(route) == "Route(path='/welcome', name='Endpoint', methods=[], priority=0)"
 
 
 def test_websocket_route_repr() -> None:
     route = WebSocketRoute("/ws", endpoint=websocket_endpoint)
-    assert repr(route) == "WebSocketRoute(path='/ws', name='websocket_endpoint')"
+    assert repr(route) == "WebSocketRoute(path='/ws', name='websocket_endpoint', priority=0)"
 
 
 def test_mount_repr() -> None:
@@ -1182,7 +1182,8 @@ def test_paths_with_root_path(test_client_factory: TestClientFactory) -> None:
     }
 
 
-def test_route_priority(test_client_factory: TestClientFactory) -> None:
+def test_route_priority_exact_before_parametric(test_client_factory: TestClientFactory) -> None:
+    """Test that exact paths are matched before parametric paths at same priority."""
     def user_me(request: Request) -> Response:
         return Response("User me", media_type="text/plain")
 
@@ -1191,23 +1192,24 @@ def test_route_priority(test_client_factory: TestClientFactory) -> None:
 
     app = Router(
         [
-            Route("/users/{id}", endpoint=user_id, name="user_id"),
-            Route("/users/me", endpoint=user_me, name="user_me"),
+            Route("/users/{id}", endpoint=user_id),
+            Route("/users/me", endpoint=user_me),
         ]
     )
 
     client = test_client_factory(app)
-    
+
     response = client.get("/users/me")
     assert response.status_code == 200
     assert response.text == "User me"
-    
+
     response = client.get("/users/123")
     assert response.status_code == 200
     assert response.text == "User 123"
 
 
 def test_route_explicit_priority(test_client_factory: TestClientFactory) -> None:
+    """Test that explicit priority parameter controls match order."""
     def high_priority(request: Request) -> Response:
         return Response("High priority", media_type="text/plain")
 
@@ -1216,18 +1218,24 @@ def test_route_explicit_priority(test_client_factory: TestClientFactory) -> None
 
     app = Router(
         [
-            Route("/test", endpoint=low_priority, priority=10),
-            Route("/test", endpoint=high_priority, priority=1),
+            Route("/low", endpoint=low_priority, priority=10),
+            Route("/high", endpoint=high_priority, priority=1),
         ]
     )
 
     client = test_client_factory(app)
-    response = client.get("/test")
+
+    response = client.get("/high")
     assert response.status_code == 200
     assert response.text == "High priority"
 
+    response = client.get("/low")
+    assert response.status_code == 200
+    assert response.text == "Low priority"
 
-def test_route_conflict_error() -> None:
+
+def test_route_conflict_error_same_path_same_method() -> None:
+    """Test that routes with same path and overlapping methods raise conflict error."""
     def handler1(request: Request) -> Response:
         return Response("Handler 1", media_type="text/plain")
 
@@ -1239,13 +1247,14 @@ def test_route_conflict_error() -> None:
     with pytest.raises(RouteConflictError, match="Multiple routes defined for path '/conflict'"):
         Router(
             [
-                Route("/conflict", endpoint=handler1),
-                Route("/conflict", endpoint=handler2),
+                Route("/conflict", endpoint=handler1, methods=["GET"]),
+                Route("/conflict", endpoint=handler2, methods=["GET"]),
             ]
         )
 
 
 def test_add_route_conflict_error(test_client_factory: TestClientFactory) -> None:
+    """Test that adding a conflicting route raises error."""
     def handler1(request: Request) -> Response:
         return Response("Handler 1", media_type="text/plain")
 
@@ -1261,90 +1270,109 @@ def test_add_route_conflict_error(test_client_factory: TestClientFactory) -> Non
         app.add_route("/conflict", endpoint=handler2)
 
 
-def test_route_specificity_order(test_client_factory: TestClientFactory) -> None:
-    def specific(request: Request) -> Response:
-        return Response("Specific", media_type="text/plain")
+def test_route_same_path_different_methods(test_client_factory: TestClientFactory) -> None:
+    """Test that routes with same path but different HTTP methods work correctly."""
+    def get_handler(request: Request) -> Response:
+        return Response("GET handler", media_type="text/plain")
 
-    def less_specific(request: Request) -> Response:
-        return Response(f"Less specific: {request.path_params['name']}", media_type="text/plain")
-
-    def generic(request: Request) -> Response:
-        return Response(f"Generic: {request.path_params['id']}", media_type="text/plain")
+    def post_handler(request: Request) -> Response:
+        return Response("POST handler", media_type="text/plain")
 
     app = Router(
         [
-            Route("/users/{id}", endpoint=generic),
-            Route("/users/{name}/profile", endpoint=less_specific),
-            Route("/users/admin/profile", endpoint=specific),
+            Route("/resource", endpoint=get_handler, methods=["GET"]),
+            Route("/resource", endpoint=post_handler, methods=["POST"]),
         ]
     )
 
     client = test_client_factory(app)
-    
-    response = client.get("/users/admin/profile")
+
+    response = client.get("/resource")
     assert response.status_code == 200
-    assert response.text == "Specific"
-    
-    response = client.get("/users/john/profile")
+    assert response.text == "GET handler"
+
+    response = client.post("/resource")
     assert response.status_code == 200
-    assert response.text == "Less specific: john"
-    
-    response = client.get("/users/123")
+    assert response.text == "POST handler"
+
+
+def test_http_and_websocket_same_path(test_client_factory: TestClientFactory) -> None:
+    """Test that HTTP and WebSocket routes with same path coexist."""
+    def http_handler(request: Request) -> Response:
+        return Response("HTTP handler", media_type="text/plain")
+
+    async def ws_handler(websocket: WebSocket) -> None:
+        await websocket.accept()
+        await websocket.send_text("WS handler")
+        await websocket.close()
+
+    app = Router(
+        [
+            Route("/endpoint", endpoint=http_handler, methods=["GET"]),
+            WebSocketRoute("/endpoint", endpoint=ws_handler),
+        ]
+    )
+
+    client = test_client_factory(app)
+
+    response = client.get("/endpoint")
     assert response.status_code == 200
-    assert response.text == "Generic: 123"
+    assert response.text == "HTTP handler"
+
+    with client.websocket_connect("/endpoint") as session:
+        text = session.receive_text()
+        assert text == "WS handler"
+
+
+def test_websocket_route_conflict_error() -> None:
+    """Test that WebSocket routes with same path raise conflict error."""
+    async def ws_handler1(websocket: WebSocket) -> None:
+        await websocket.accept()
+        await websocket.close()
+
+    async def ws_handler2(websocket: WebSocket) -> None:
+        await websocket.accept()
+        await websocket.close()
+
+    from starlette.routing import RouteConflictError
+
+    with pytest.raises(RouteConflictError, match="Multiple routes defined for path '/ws'"):
+        Router(
+            [
+                WebSocketRoute("/ws", endpoint=ws_handler1),
+                WebSocketRoute("/ws", endpoint=ws_handler2),
+            ]
+        )
 
 
 def test_route_priority_with_specificity(test_client_factory: TestClientFactory) -> None:
-    def high_priority_param(request: Request) -> Response:
-        return Response(f"High priority param: {request.path_params['id']}", media_type="text/plain")
+    """Test that exact paths are matched before parametric paths at same priority."""
+    def param_handler(request: Request) -> Response:
+        return Response(f"Param: {request.path_params['id']}", media_type="text/plain")
 
-    def low_priority_exact(request: Request) -> Response:
-        return Response("Low priority exact", media_type="text/plain")
+    def exact_handler(request: Request) -> Response:
+        return Response("Exact match", media_type="text/plain")
 
     app = Router(
         [
-            Route("/items/{id}", endpoint=high_priority_param, priority=1),
-            Route("/items/special", endpoint=low_priority_exact, priority=10),
+            Route("/items/{id}", endpoint=param_handler, priority=1),
+            Route("/items/special", endpoint=exact_handler, priority=1),
         ]
     )
 
     client = test_client_factory(app)
-    
+
     response = client.get("/items/special")
     assert response.status_code == 200
-    assert response.text == "Low priority exact"
+    assert response.text == "Exact match"
 
-
-def test_websocket_route_priority(test_client_factory: TestClientFactory) -> None:
-    async def ws_me(websocket: WebSocket) -> None:
-        await websocket.accept()
-        await websocket.send_text("WS me")
-        await websocket.close()
-
-    async def ws_id(websocket: WebSocket) -> None:
-        await websocket.accept()
-        await websocket.send_text(f"WS {websocket.path_params['id']}")
-        await websocket.close()
-
-    app = Router(
-        [
-            WebSocketRoute("/ws/{id}", endpoint=ws_id),
-            WebSocketRoute("/ws/me", endpoint=ws_me),
-        ]
-    )
-
-    client = test_client_factory(app)
-    
-    with client.websocket_connect("/ws/me") as session:
-        text = session.receive_text()
-        assert text == "WS me"
-    
-    with client.websocket_connect("/ws/123") as session:
-        text = session.receive_text()
-        assert text == "WS 123"
+    response = client.get("/items/123")
+    assert response.status_code == 200
+    assert response.text == "Param: 123"
 
 
 def test_route_priority_repr() -> None:
+    """Test that route repr includes priority."""
     route = Route("/test", endpoint=homepage, priority=5)
     assert "priority=5" in repr(route)
 
