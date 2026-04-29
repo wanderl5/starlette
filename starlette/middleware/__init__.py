@@ -43,6 +43,10 @@ class _ConditionalMiddlewareWrapper:
             await self.middleware(scope, receive, send)
 
     def _should_skip(self, scope: Scope) -> bool:
+        if self.condition_func is not None:
+            if not self.condition_func(scope):
+                return True
+
         if scope["type"] not in ("http", "websocket"):
             return False
 
@@ -52,10 +56,6 @@ class _ConditionalMiddlewareWrapper:
             for exclude_path in self.exclude_paths:
                 if path.startswith(exclude_path):
                     return True
-
-        if self.condition_func is not None:
-            if not self.condition_func(scope):
-                return True
 
         return False
 
