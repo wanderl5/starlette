@@ -254,13 +254,23 @@ def test_condition_func_receives_all_scope_types() -> None:
     ]
 
     app = Starlette(routes=routes, middleware=middleware)
-    client = TestClient(app)
 
-    response = client.get("/")
-    assert response.status_code == 200
+    import asyncio
 
-    assert "http" in received_types
-    assert "lifespan" in received_types or received_types.count("http") >= 1
+    async def test_lifespan():
+        scope = {"type": "lifespan", "state": {}}
+
+        async def receive():
+            return {"type": "lifespan.startup"}
+
+        async def send(message):
+            pass
+
+        await app(scope, receive, send)
+
+    asyncio.run(test_lifespan())
+
+    assert "lifespan" in received_types
 
 
 def test_multiple_middleware_with_different_exclusions() -> None:
