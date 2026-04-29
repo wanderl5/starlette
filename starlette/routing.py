@@ -193,6 +193,49 @@ class BaseRoute:
         await self.handle(scope, receive, send)
 
 
+def count_path_params(path: str) -> int:
+    """Count the number of path parameters in a route path."""
+    return PARAM_REGEX.subn("", path)[1]
+
+
+def is_exact_path(path: str) -> bool:
+    """Check if a path is exact (contains no parameters)."""
+    return PARAM_REGEX.search(path) is None
+
+
+def get_route_methods(route: Route) -> frozenset[str]:
+    """Get the methods for a Route, normalized as a frozenset."""
+    if route.methods is None:
+        return frozenset()
+    return frozenset(route.methods)
+
+
+def routes_conflict(route1: BaseRoute, route2: BaseRoute) -> bool:
+    """
+    Check if two routes conflict (would match the same requests).
+    - WebSocketRoute conflicts with WebSocketRoute only if same path
+    - Route conflicts with Route if same path AND overlapping methods
+    - Route and WebSocketRoute never conflict (different scope types)
+    """
+    path1 = getattr(route1, "path", "")
+    path2 = getattr(route2, "path", "")
+
+    if path1 != path2:
+        return False
+
+    if isinstance(route1, WebSocketRoute) and isinstance(route2, WebSocketRoute):
+        return True
+
+    if isinstance(route1, Route) and isinstance(route2, Route):
+        methods1 = get_route_methods(route1)
+        methods2 = get_route_methods(route2)
+        if methods1 and methods2:
+            return bool(methods1 & methods2)
+        return True
+
+    return False
+
+
 class Route(BaseRoute):
     def __init__(
         self,
@@ -203,23 +246,23 @@ class Route(BaseRoute):
         name: str | None = None,
         include_in_schema: bool = True,
         middleware: Sequence[Middleware] | None = None,
+        priority: int = 0,
     ) -> None:
         assert path.startswith("/"), "Routed paths must start with '/'"
         self.path = path
         self.endpoint = endpoint
         self.name = get_name(endpoint) if name is None else name
         self.include_in_schema = include_in_schema
+        self.priority = priority
 
         endpoint_handler = endpoint
         while isinstance(endpoint_handler, functools.partial):
             endpoint_handler = endpoint_handler.func
         if inspect.isfunction(endpoint_handler) or inspect.ismethod(endpoint_handler):
-            # Endpoint is function or method. Treat it as `func(request) -> response`.
             self.app = request_response(endpoint)
             if methods is None:
                 methods = ["GET"]
         else:
-            # Endpoint is a class. Treat it as ASGI.
             self.app = endpoint
 
         if middleware is not None:
@@ -281,13 +324,14 @@ class Route(BaseRoute):
             and self.path == other.path
             and self.endpoint == other.endpoint
             and self.methods == other.methods
+            and self.priority == other.priority
         )
 
     def __repr__(self) -> str:
         class_name = self.__class__.__name__
         methods = sorted(self.methods or [])
         path, name = self.path, self.name
-        return f"{class_name}(path={path!r}, name={name!r}, methods={methods!r})"
+        return f"{class_name}(path={path!r}, name={name!r}, methods={methods!r}, priority={self.priority!r})"
 
 
 class WebSocketRoute(BaseRoute):
@@ -298,20 +342,20 @@ class WebSocketRoute(BaseRoute):
         *,
         name: str | None = None,
         middleware: Sequence[Middleware] | None = None,
+        priority: int = 0,
     ) -> None:
         assert path.startswith("/"), "Routed paths must start with '/'"
         self.path = path
         self.endpoint = endpoint
         self.name = get_name(endpoint) if name is None else name
+        self.priority = priority
 
         endpoint_handler = endpoint
         while isinstance(endpoint_handler, functools.partial):
             endpoint_handler = endpoint_handler.func
         if inspect.isfunction(endpoint_handler) or inspect.ismethod(endpoint_handler):
-            # Endpoint is function or method. Treat it as `func(websocket)`.
             self.app = websocket_session(endpoint)
         else:
-            # Endpoint is a class. Treat it as ASGI.
             self.app = endpoint
 
         if middleware is not None:
@@ -350,10 +394,15 @@ class WebSocketRoute(BaseRoute):
         await self.app(scope, receive, send)
 
     def __eq__(self, other: Any) -> bool:
-        return isinstance(other, WebSocketRoute) and self.path == other.path and self.endpoint == other.endpoint
+        return (
+            isinstance(other, WebSocketRoute)
+            and self.path == other.path
+            and self.endpoint == other.endpoint
+            and self.priority == other.priority
+        )
 
     def __repr__(self) -> str:
-        return f"{self.__class__.__name__}(path={self.path!r}, name={self.name!r})"
+        return f"{self.__class__.__name__}(path={self.path!r}, name={self.name!r}, priority={self.priority!r})"
 
 
 class Mount(BaseRoute):
@@ -372,7 +421,7 @@ class Mount(BaseRoute):
         if app is not None:
             self._base_app: ASGIApp = app
         else:
-            self._base_app = Router(routes=routes)
+            self._base_app = Router(routes=routes, _apply_route_ordering=False)
         self.app = self._base_app
         if middleware is not None:
             for cls, args, kwargs in reversed(middleware):
@@ -563,6 +612,44 @@ class _DefaultLifespan:
         return self
 
 
+class RouteConflictError(Exception):
+    """Raised when two routes have conflicting path patterns."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__(f"Multiple routes defined for path '{path}'.")
+        self.path = path
+
+
+def get_route_priority(route: BaseRoute) -> tuple[int, int, int]:
+    """
+    Return a tuple for sorting routes.
+    Routes are sorted by:
+    1. priority (lower numbers first)
+    2. specificity (exact paths before parameterized paths)
+    """
+    priority = getattr(route, "priority", 0)
+    path = getattr(route, "path", "")
+
+    if isinstance(route, (Route, WebSocketRoute)):
+        param_count = count_path_params(path)
+    else:
+        param_count = 0
+
+    is_parametric = 0 if param_count == 0 else 1
+
+    return (priority, is_parametric, 0)
+
+
+def detect_conflicting_routes(routes: list[BaseRoute]) -> None:
+    """Detect and raise an error for routes that would conflict."""
+    route_count = len(routes)
+    for i in range(route_count):
+        for j in range(i + 1, route_count):
+            if routes_conflict(routes[i], routes[j]):
+                path = getattr(routes[i], "path", "")
+                raise RouteConflictError(path)
+
+
 class Router:
     def __init__(
         self,
@@ -574,8 +661,12 @@ class Router:
         lifespan: Lifespan[Any] | None = None,
         *,
         middleware: Sequence[Middleware] | None = None,
+        _apply_route_ordering: bool = True,
     ) -> None:
-        self.routes = [] if routes is None else list(routes)
+        self._routes: list[BaseRoute] = [] if routes is None else list(routes)
+        if _apply_route_ordering:
+            detect_conflicting_routes(self._routes)
+            self._routes = self._sort_routes(self._routes)
         self.redirect_slashes = redirect_slashes
         self.default = self.not_found if default is None else default
 
@@ -602,6 +693,24 @@ class Router:
         if middleware:
             for cls, args, kwargs in reversed(middleware):
                 self.middleware_stack = cls(self.middleware_stack, *args, **kwargs)
+
+    @property
+    def routes(self) -> list[BaseRoute]:
+        return self._routes
+
+    @routes.setter
+    def routes(self, value: list[BaseRoute]) -> None:
+        self._routes = value
+
+    def _sort_routes(self, routes: list[BaseRoute]) -> list[BaseRoute]:
+        """Sort routes by priority and specificity (exact paths before parametric)."""
+        return sorted(routes, key=get_route_priority)
+
+    def _check_for_conflicts(self, new_route: BaseRoute) -> None:
+        """Check if a new route conflicts with existing routes."""
+        for route in self._routes:
+            if routes_conflict(route, new_route):
+                raise RouteConflictError(getattr(new_route, "path", ""))
 
     async def not_found(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "websocket":
@@ -714,7 +823,9 @@ class Router:
 
     def mount(self, path: str, app: ASGIApp, name: str | None = None) -> None:  # pragma: no cover
         route = Mount(path, app=app, name=name)
-        self.routes.append(route)
+        self._check_for_conflicts(route)
+        self._routes.append(route)
+        self._routes = self._sort_routes(self._routes)
 
     def host(self, host: str, app: ASGIApp, name: str | None = None) -> None:  # pragma: no cover
         route = Host(host, app=app, name=name)
@@ -727,6 +838,7 @@ class Router:
         methods: Collection[str] | None = None,
         name: str | None = None,
         include_in_schema: bool = True,
+        priority: int = 0,
     ) -> None:  # pragma: no cover
         route = Route(
             path,
@@ -734,14 +846,20 @@ class Router:
             methods=methods,
             name=name,
             include_in_schema=include_in_schema,
+            priority=priority,
         )
-        self.routes.append(route)
+        self._check_for_conflicts(route)
+        self._routes.append(route)
+        self._routes = self._sort_routes(self._routes)
 
     def add_websocket_route(
         self,
         path: str,
         endpoint: Callable[[WebSocket], Awaitable[None]],
         name: str | None = None,
+        priority: int = 0,
     ) -> None:  # pragma: no cover
-        route = WebSocketRoute(path, endpoint=endpoint, name=name)
-        self.routes.append(route)
+        route = WebSocketRoute(path, endpoint=endpoint, name=name, priority=priority)
+        self._check_for_conflicts(route)
+        self._routes.append(route)
+        self._routes = self._sort_routes(self._routes)
