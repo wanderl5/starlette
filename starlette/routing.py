@@ -307,6 +307,8 @@ class WebSocketRoute(BaseRoute):
         ping_timeout: float = 0,
         max_ping_fails: int = 3,
     ) -> None:
+        from starlette.endpoints import WebSocketEndpoint
+
         assert path.startswith("/"), "Routed paths must start with '/'"
         self.path = path
         self.endpoint = endpoint
@@ -326,6 +328,10 @@ class WebSocketRoute(BaseRoute):
                 max_ping_fails=max_ping_fails,
             )
         else:
+            if isinstance(endpoint, type) and issubclass(endpoint, WebSocketEndpoint):
+                endpoint.ping_interval = ping_interval
+                endpoint.ping_timeout = ping_timeout
+                endpoint.max_ping_fails = max_ping_fails
             self.app = endpoint
 
         if middleware is not None:

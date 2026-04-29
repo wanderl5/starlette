@@ -6,6 +6,7 @@ import json
 from collections.abc import AsyncIterator, Callable, Iterable
 from typing import Any, cast
 
+import anyio
 from starlette.requests import HTTPConnection, StateT
 from starlette.responses import Response
 from starlette.types import Message, Receive, Scope, Send
@@ -33,7 +34,7 @@ class WebSocket(HTTPConnection[StateT]):
         ping_interval: float = 0,
         ping_timeout: float = 0,
         max_ping_fails: int = 3,
-        on_disconnect: Callable[["WebSocket"], Awaitable[None]] | None = None,
+        on_disconnect: Callable[["WebSocket"], Any] | None = None,
     ) -> None:
         super().__init__(scope)
         assert scope["type"] == "websocket"
@@ -48,6 +49,26 @@ class WebSocket(HTTPConnection[StateT]):
         self._ping_task: asyncio.Task[None] | None = None
         self._pong_received = True
         self._ping_fail_count = 0
+        self._pending_messages: asyncio.Queue[Message] = asyncio.Queue()
+        self._closed = False
+        self._consumer_task: asyncio.Task[None] | None = None
+
+    async def _consumer_loop(self) -> None:
+        while self.application_state == WebSocketState.CONNECTED and self.client_state == WebSocketState.CONNECTED:
+            try:
+                message = await self._receive()
+                message_type = message["type"]
+                if message_type == "websocket.pong":
+                    self._pong_received = True
+                    self._ping_fail_count = 0
+                elif message_type == "websocket.disconnect":
+                    self.client_state = WebSocketState.DISCONNECTED
+                    await self._pending_messages.put(message)
+                    break
+                else:
+                    await self._pending_messages.put(message)
+            except Exception:
+                break
 
     async def receive(self) -> Message:
         if self.client_state == WebSocketState.CONNECTING:
@@ -58,17 +79,14 @@ class WebSocket(HTTPConnection[StateT]):
             self.client_state = WebSocketState.CONNECTED
             return message
         elif self.client_state == WebSocketState.CONNECTED:
-            message = await self._receive()
+            message = await self._pending_messages.get()
             message_type = message["type"]
-            if message_type not in {"websocket.receive", "websocket.disconnect", "websocket.pong"}:
+            if message_type not in {"websocket.receive", "websocket.disconnect"}:
                 raise RuntimeError(
-                    f'Expected ASGI message "websocket.receive", "websocket.disconnect" or "websocket.pong", but got {message_type!r}'
+                    f'Expected ASGI message "websocket.receive" or "websocket.disconnect", but got {message_type!r}'
                 )
             if message_type == "websocket.disconnect":
                 self.client_state = WebSocketState.DISCONNECTED
-            elif message_type == "websocket.pong":
-                self._pong_received = True
-                self._ping_fail_count = 0
             return message
         else:
             raise RuntimeError('Cannot call "receive" once a disconnect message has been received.')
@@ -121,39 +139,58 @@ class WebSocket(HTTPConnection[StateT]):
         if self.client_state == WebSocketState.CONNECTING:  # pragma: no branch
             await self.receive()
         await self.send({"type": "websocket.accept", "subprotocol": subprotocol, "headers": headers})
+        self._consumer_task = asyncio.create_task(self._consumer_loop())
         if self.ping_interval > 0:
             self._start_ping_task()
 
     async def _ping_loop(self) -> None:
         while self.application_state == WebSocketState.CONNECTED and self.client_state == WebSocketState.CONNECTED:
-            await asyncio.sleep(self.ping_interval)
+            await anyio.sleep(self.ping_interval)
             if self.application_state != WebSocketState.CONNECTED or self.client_state != WebSocketState.CONNECTED:
                 break
             if not self._pong_received:
                 self._ping_fail_count += 1
                 if self._ping_fail_count >= self.max_ping_fails:
-                    await self.close(code=1011, reason="Ping timeout")
-                    if self.on_disconnect is not None:
-                        await self.on_disconnect(self)
+                    await self._close_with_callback(code=1011, reason="Ping timeout")
                     return
             self._pong_received = False
             await self.send({"type": "websocket.ping", "bytes": b""})
             if self.ping_timeout > 0:
-                try:
-                    await asyncio.wait_for(self._wait_for_pong(), timeout=self.ping_timeout)
-                except asyncio.TimeoutError:
-                    self._ping_fail_count += 1
-                    if self._ping_fail_count >= self.max_ping_fails:
-                        await self.close(code=1011, reason="Ping timeout")
-                        if self.on_disconnect is not None:
-                            await self.on_disconnect(self)
+                import time
+                start_time = time.time()
+                while not self._pong_received:
+                    if time.time() - start_time >= self.ping_timeout:
+                        self._ping_fail_count += 1
+                        if self._ping_fail_count >= self.max_ping_fails:
+                            await self._close_with_callback(code=1011, reason="Ping timeout")
+                            return
+                        break
+                    if self.application_state != WebSocketState.CONNECTED or self.client_state != WebSocketState.CONNECTED:
                         return
+                    await anyio.sleep(0.01)
 
     async def _wait_for_pong(self) -> None:
         while not self._pong_received:
             if self.application_state != WebSocketState.CONNECTED or self.client_state != WebSocketState.CONNECTED:
                 return
-            await asyncio.sleep(0.1)
+            await anyio.sleep(0.05)
+
+    async def _close_with_callback(self, code: int = 1000, reason: str | None = None) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            await self.send({"type": "websocket.close", "code": code, "reason": reason or ""})
+        except Exception:
+            pass
+        if self.on_disconnect is not None:
+            try:
+                if hasattr(self.on_disconnect, "__await__"):
+                    await self.on_disconnect(self)
+                else:
+                    self.on_disconnect(self)
+            except Exception:
+                pass
 
     def _start_ping_task(self) -> None:
         if self._ping_task is None or self._ping_task.done():
@@ -230,6 +267,8 @@ class WebSocket(HTTPConnection[StateT]):
     async def close(self, code: int = 1000, reason: str | None = None) -> None:
         if self._ping_task is not None and not self._ping_task.done():
             self._ping_task.cancel()
+        if self._consumer_task is not None and not self._consumer_task.done():
+            self._consumer_task.cancel()
         await self.send({"type": "websocket.close", "code": code, "reason": reason or ""})
 
     async def send_denial_response(self, response: Response) -> None:

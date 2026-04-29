@@ -42,9 +42,6 @@ class HTTPEndpoint:
         await response(self.scope, self.receive, self.send)
 
     async def method_not_allowed(self, request: Request) -> Response:
-        # If we're running inside a starlette application then raise an
-        # exception, so that the configurable exception handler can deal with
-        # returning the response. For plain ASGI apps, just return the response.
         headers = {"Allow": ", ".join(self._allowed_methods)}
         if "app" in self.scope:
             raise HTTPException(status_code=405, headers=headers)
@@ -53,6 +50,9 @@ class HTTPEndpoint:
 
 class WebSocketEndpoint:
     encoding: Literal["text", "bytes", "json"] | None = None
+    ping_interval: float = 0
+    ping_timeout: float = 0
+    max_ping_fails: int = 3
 
     def __init__(self, scope: Scope, receive: Receive, send: Send) -> None:
         assert scope["type"] == "websocket"
@@ -64,7 +64,15 @@ class WebSocketEndpoint:
         return self.dispatch().__await__()
 
     async def dispatch(self) -> None:
-        websocket = WebSocket(self.scope, receive=self.receive, send=self.send)
+        websocket = WebSocket(
+            self.scope,
+            receive=self.receive,
+            send=self.send,
+            ping_interval=self.ping_interval,
+            ping_timeout=self.ping_timeout,
+            max_ping_fails=self.max_ping_fails,
+            on_disconnect=self._on_ping_timeout_disconnect,
+        )
         await self.on_connect(websocket)
 
         close_code = status.WS_1000_NORMAL_CLOSURE
@@ -83,6 +91,9 @@ class WebSocketEndpoint:
             raise exc
         finally:
             await self.on_disconnect(websocket, close_code)
+
+    async def _on_ping_timeout_disconnect(self, websocket: WebSocket) -> None:
+        pass
 
     async def decode(self, websocket: WebSocket, message: Message) -> Any:
         if self.encoding == "text":
