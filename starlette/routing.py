@@ -421,7 +421,7 @@ class Mount(BaseRoute):
         if app is not None:
             self._base_app: ASGIApp = app
         else:
-            self._base_app = Router(routes=routes, _apply_route_ordering=False)
+            self._base_app = Router(routes=routes, )
         self.app = self._base_app
         if middleware is not None:
             for cls, args, kwargs in reversed(middleware):
@@ -661,12 +661,10 @@ class Router:
         lifespan: Lifespan[Any] | None = None,
         *,
         middleware: Sequence[Middleware] | None = None,
-        _apply_route_ordering: bool = True,
     ) -> None:
         self._routes: list[BaseRoute] = [] if routes is None else list(routes)
-        if _apply_route_ordering:
-            detect_conflicting_routes(self._routes)
-            self._routes = self._sort_routes(self._routes)
+        detect_conflicting_routes(self._routes)
+        self._routes = self._sort_routes(self._routes)
         self.redirect_slashes = redirect_slashes
         self.default = self.not_found if default is None else default
 
@@ -700,7 +698,8 @@ class Router:
 
     @routes.setter
     def routes(self, value: list[BaseRoute]) -> None:
-        self._routes = value
+        detect_conflicting_routes(value)
+        self._routes = self._sort_routes(value)
 
     def _sort_routes(self, routes: list[BaseRoute]) -> list[BaseRoute]:
         """Sort routes by priority and specificity (exact paths before parametric)."""
