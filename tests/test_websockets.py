@@ -689,15 +689,10 @@ async def test_websocket_ping_interval() -> None:
 async def test_websocket_ping_timeout_disconnect() -> None:
     messages: list[Message] = []
     disconnect_code: int | None = None
-    message_index = 0
+    send_stream, message_queue = anyio.create_memory_object_stream[Message](10)
 
     async def receive() -> Message:
-        nonlocal message_index
-        message_index += 1
-        if message_index == 1:
-            return {"type": "websocket.connect"}
-        await anyio.sleep(1.0)
-        return {"type": "websocket.disconnect", "code": 1000, "reason": ""}
+        return await message_queue.receive()
 
     async def send(message: Message) -> None:
         messages.append(message)
@@ -709,15 +704,22 @@ async def test_websocket_ping_timeout_disconnect() -> None:
         {"type": "websocket", "path": "/", "headers": []},
         receive=receive,
         send=send,
-        ping_interval=0.1,
-        ping_timeout=0.1,
+        ping_interval=0.05,
+        ping_timeout=0.05,
         max_ping_fails=1,
     )
+    
+    await send_stream.send({"type": "websocket.connect"})
     await websocket.accept()
-    await anyio.sleep(0.5)
-
+    await anyio.sleep(1.0)
+    
+    ping_messages = [m for m in messages if m["type"] == "websocket.ping"]
     close_messages = [m for m in messages if m["type"] == "websocket.close"]
-    assert len(close_messages) >= 1
+    await send_stream.aclose()
+    await message_queue.aclose()
+    
+    assert len(ping_messages) >= 1, f"No ping messages sent: {messages}"
+    assert len(close_messages) >= 1, f"No close messages sent: {messages}"
     assert disconnect_code == 1011
 
 
@@ -790,19 +792,85 @@ async def test_websocket_ping_task_cancelled_on_close() -> None:
 @pytest.mark.anyio
 async def test_websocket_on_disconnect_callback() -> None:
     disconnect_called = False
-    message_index = 0
+    first_call = True
 
     async def on_disconnect(ws: WebSocket) -> None:
         nonlocal disconnect_called
         disconnect_called = True
 
     async def receive() -> Message:
+        nonlocal first_call
+        if first_call:
+            first_call = False
+            return {"type": "websocket.connect"}
+        await anyio.sleep(1.0)
+        return {"type": "websocket.receive", "text": "hello"}
+
+    async def send(message: Message) -> None:
+        pass
+
+    websocket = WebSocket(
+        {"type": "websocket", "path": "/", "headers": []},
+        receive=receive,
+        send=send,
+        ping_interval=0.05,
+        ping_timeout=0.05,
+        max_ping_fails=1,
+        on_disconnect=on_disconnect,
+    )
+    await websocket.accept()
+    await anyio.sleep(0.5)
+
+    assert disconnect_called
+
+
+@pytest.mark.anyio
+async def test_websocket_pong_not_leaked_to_receive_text() -> None:
+    messages: list[Message] = []
+    message_index = 0
+
+    async def receive() -> Message:
         nonlocal message_index
         message_index += 1
         if message_index == 1:
             return {"type": "websocket.connect"}
-        await anyio.sleep(0.5)
+        elif message_index == 2:
+            return {"type": "websocket.pong", "bytes": b""}
+        elif message_index == 3:
+            return {"type": "websocket.receive", "text": "hello"}
+        await anyio.sleep(1.0)
         return {"type": "websocket.disconnect", "code": 1000, "reason": ""}
+
+    async def send(message: Message) -> None:
+        messages.append(message)
+
+    websocket = WebSocket(
+        {"type": "websocket", "path": "/", "headers": []},
+        receive=receive,
+        send=send,
+        ping_interval=0.1,
+        ping_timeout=0,
+        max_ping_fails=3,
+    )
+    await websocket.accept()
+    text = await websocket.receive_text()
+    await websocket.close()
+
+    assert text == "hello"
+
+
+@pytest.mark.anyio
+async def test_websocket_ping_receives_pong_through_receive() -> None:
+    pong_received = False
+    message_index = 0
+
+    async def receive() -> Message:
+        nonlocal message_index
+        message_index += 1
+        if message_index == 1:
+            return {"type": "websocket.connect"}
+        await anyio.sleep(0.05)
+        return {"type": "websocket.pong", "bytes": b""}
 
     async def send(message: Message) -> None:
         pass
@@ -812,14 +880,15 @@ async def test_websocket_on_disconnect_callback() -> None:
         receive=receive,
         send=send,
         ping_interval=0.1,
-        ping_timeout=0.1,
-        max_ping_fails=1,
-        on_disconnect=on_disconnect,
+        ping_timeout=0.2,
+        max_ping_fails=3,
     )
     await websocket.accept()
-    await anyio.sleep(0.5)
+    await anyio.sleep(0.3)
+    pong_received = websocket._pong_received
+    await websocket.close()
 
-    assert disconnect_called
+    assert pong_received
 
 
 def test_websocket_route_with_ping_interval(test_client_factory: TestClientFactory) -> None:
