@@ -4,7 +4,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, ParamSpec, TypeVar
 
 from starlette.datastructures import State, URLPath
-from starlette.middleware import Middleware, _MiddlewareFactory
+from starlette.middleware import Middleware, _ConditionalMiddlewareWrapper, _MiddlewareFactory
 from starlette.middleware.errors import ServerErrorMiddleware
 from starlette.middleware.exceptions import ExceptionMiddleware
 from starlette.requests import Request
@@ -72,8 +72,21 @@ class Starlette:
         )
 
         app = self.router
-        for cls, args, kwargs in reversed(middleware):
-            app = cls(app, *args, **kwargs)
+        for mw in reversed(middleware):
+            cls, args, kwargs = mw
+            exclude_paths = getattr(mw, "exclude_paths", [])
+            condition_func = getattr(mw, "condition_func", None)
+            if exclude_paths or condition_func:
+                app = _ConditionalMiddlewareWrapper(
+                    app,
+                    cls,
+                    args,
+                    kwargs,
+                    exclude_paths,
+                    condition_func,
+                )
+            else:
+                app = cls(app, *args, **kwargs)
         return app
 
     @property
