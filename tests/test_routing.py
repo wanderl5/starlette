@@ -216,7 +216,7 @@ def test_router(client: TestClient) -> None:
 
     response = client.get("/users/nomatch")
     assert response.status_code == 200
-    assert response.text == "User nomatch"
+    assert response.text == "User fixed no match"
 
     response = client.get("/static/123")
     assert response.status_code == 200
