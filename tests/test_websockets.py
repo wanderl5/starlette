@@ -651,3 +651,190 @@ def test_receive_wrong_message_type(test_client_factory: TestClientFactory) -> N
     with pytest.raises(RuntimeError):
         with client.websocket_connect("/") as websocket:
             websocket.send({"type": "websocket.connect"})
+
+
+@pytest.mark.anyio
+async def test_websocket_ping_interval() -> None:
+    messages: list[Message] = []
+    message_index = 0
+
+    async def receive() -> Message:
+        nonlocal message_index
+        message_index += 1
+        if message_index == 1:
+            return {"type": "websocket.connect"}
+        await anyio.sleep(0.5)
+        return {"type": "websocket.disconnect", "code": 1000, "reason": ""}
+
+    async def send(message: Message) -> None:
+        messages.append(message)
+
+    websocket = WebSocket(
+        {"type": "websocket", "path": "/", "headers": []},
+        receive=receive,
+        send=send,
+        ping_interval=0.1,
+        ping_timeout=0,
+        max_ping_fails=3,
+    )
+    await websocket.accept()
+    await anyio.sleep(0.3)
+    await websocket.close()
+
+    ping_messages = [m for m in messages if m["type"] == "websocket.ping"]
+    assert len(ping_messages) >= 2
+
+
+@pytest.mark.anyio
+async def test_websocket_ping_timeout_disconnect() -> None:
+    messages: list[Message] = []
+    disconnect_code: int | None = None
+    message_index = 0
+
+    async def receive() -> Message:
+        nonlocal message_index
+        message_index += 1
+        if message_index == 1:
+            return {"type": "websocket.connect"}
+        await anyio.sleep(1.0)
+        return {"type": "websocket.disconnect", "code": 1000, "reason": ""}
+
+    async def send(message: Message) -> None:
+        messages.append(message)
+        if message["type"] == "websocket.close":
+            nonlocal disconnect_code
+            disconnect_code = message["code"]
+
+    websocket = WebSocket(
+        {"type": "websocket", "path": "/", "headers": []},
+        receive=receive,
+        send=send,
+        ping_interval=0.1,
+        ping_timeout=0.1,
+        max_ping_fails=1,
+    )
+    await websocket.accept()
+    await anyio.sleep(0.5)
+
+    close_messages = [m for m in messages if m["type"] == "websocket.close"]
+    assert len(close_messages) >= 1
+    assert disconnect_code == 1011
+
+
+@pytest.mark.anyio
+async def test_websocket_pong_received() -> None:
+    messages: list[Message] = []
+    message_index = 0
+
+    async def receive() -> Message:
+        nonlocal message_index
+        message_index += 1
+        if message_index == 1:
+            return {"type": "websocket.connect"}
+        await anyio.sleep(0.05)
+        return {"type": "websocket.pong", "bytes": b""}
+
+    async def send(message: Message) -> None:
+        messages.append(message)
+
+    websocket = WebSocket(
+        {"type": "websocket", "path": "/", "headers": []},
+        receive=receive,
+        send=send,
+        ping_interval=0.1,
+        ping_timeout=0.2,
+        max_ping_fails=3,
+    )
+    await websocket.accept()
+    await anyio.sleep(0.4)
+    await websocket.close()
+
+    ping_messages = [m for m in messages if m["type"] == "websocket.ping"]
+    assert len(ping_messages) >= 1
+
+
+@pytest.mark.anyio
+async def test_websocket_ping_task_cancelled_on_close() -> None:
+    message_index = 0
+
+    async def receive() -> Message:
+        nonlocal message_index
+        message_index += 1
+        if message_index == 1:
+            return {"type": "websocket.connect"}
+        await anyio.sleep(1.0)
+        return {"type": "websocket.disconnect", "code": 1000, "reason": ""}
+
+    async def send(message: Message) -> None:
+        pass
+
+    websocket = WebSocket(
+        {"type": "websocket", "path": "/", "headers": []},
+        receive=receive,
+        send=send,
+        ping_interval=0.1,
+        ping_timeout=0,
+        max_ping_fails=3,
+    )
+    await websocket.accept()
+    await anyio.sleep(0.1)
+    assert websocket._ping_task is not None
+    assert not websocket._ping_task.done()
+
+    await websocket.close()
+    await anyio.sleep(0.1)
+    assert websocket._ping_task is not None
+    assert websocket._ping_task.done()
+
+
+@pytest.mark.anyio
+async def test_websocket_on_disconnect_callback() -> None:
+    disconnect_called = False
+    message_index = 0
+
+    async def on_disconnect(ws: WebSocket) -> None:
+        nonlocal disconnect_called
+        disconnect_called = True
+
+    async def receive() -> Message:
+        nonlocal message_index
+        message_index += 1
+        if message_index == 1:
+            return {"type": "websocket.connect"}
+        await anyio.sleep(0.5)
+        return {"type": "websocket.disconnect", "code": 1000, "reason": ""}
+
+    async def send(message: Message) -> None:
+        pass
+
+    websocket = WebSocket(
+        {"type": "websocket", "path": "/", "headers": []},
+        receive=receive,
+        send=send,
+        ping_interval=0.1,
+        ping_timeout=0.1,
+        max_ping_fails=1,
+        on_disconnect=on_disconnect,
+    )
+    await websocket.accept()
+    await anyio.sleep(0.5)
+
+    assert disconnect_called
+
+
+def test_websocket_route_with_ping_interval(test_client_factory: TestClientFactory) -> None:
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        websocket = WebSocket(
+            scope,
+            receive=receive,
+            send=send,
+            ping_interval=10,
+            ping_timeout=5,
+            max_ping_fails=3,
+        )
+        await websocket.accept()
+        await websocket.close()
+
+    client = test_client_factory(app)
+    with client.websocket_connect("/") as websocket:
+        pass
