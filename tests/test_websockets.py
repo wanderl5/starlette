@@ -651,3 +651,89 @@ def test_receive_wrong_message_type(test_client_factory: TestClientFactory) -> N
     with pytest.raises(RuntimeError):
         with client.websocket_connect("/") as websocket:
             websocket.send({"type": "websocket.connect"})
+
+
+def test_websocket_heartbeat(test_client_factory: TestClientFactory) -> None:
+    """Test that heartbeat works correctly with normal traffic."""
+    from starlette.routing import WebSocketRoute, Router
+
+    async def websocket_endpoint(websocket: WebSocket) -> None:
+        await websocket.accept()
+        try:
+            for i in range(3):
+                data = await websocket.receive_text()
+                await websocket.send_text(f"Echo: {data}")
+                await anyio.sleep(0.01)
+        except WebSocketDisconnect:
+            pass
+
+    route = WebSocketRoute(
+        "/ws",
+        endpoint=websocket_endpoint,
+        heartbeat_interval=0.1,
+        heartbeat_max_missed=3,
+    )
+    router = Router(routes=[route])
+
+    client = test_client_factory(router)
+    with client.websocket_connect("/ws") as websocket:
+        for i in range(3):
+            websocket.send_text(f"Hello {i}")
+            data = websocket.receive_text()
+            assert data == f"Echo: Hello {i}"
+
+
+def test_websocket_route_with_heartbeat(test_client_factory: TestClientFactory) -> None:
+    """Test WebSocketRoute with heartbeat configuration."""
+    from starlette.routing import WebSocketRoute, Router
+
+    async def websocket_endpoint(websocket: WebSocket) -> None:
+        await websocket.accept()
+        try:
+            while True:
+                data = await websocket.receive_text()
+                await websocket.send_text(f"Echo: {data}")
+        except WebSocketDisconnect:
+            pass
+
+    route = WebSocketRoute(
+        "/ws",
+        endpoint=websocket_endpoint,
+        heartbeat_interval=30,  # 30 seconds
+        heartbeat_max_missed=3,
+    )
+    router = Router(routes=[route])
+
+    client = test_client_factory(router)
+    with client.websocket_connect("/ws") as websocket:
+        websocket.send_text("Hello")
+        data = websocket.receive_text()
+        assert data == "Echo: Hello"
+
+
+def test_router_add_websocket_route_with_heartbeat(test_client_factory: TestClientFactory) -> None:
+    """Test Router.add_websocket_route with heartbeat configuration."""
+    from starlette.routing import Router
+
+    async def websocket_endpoint(websocket: WebSocket) -> None:
+        await websocket.accept()
+        try:
+            while True:
+                data = await websocket.receive_text()
+                await websocket.send_text(f"Echo: {data}")
+        except WebSocketDisconnect:
+            pass
+
+    router = Router()
+    router.add_websocket_route(
+        "/ws",
+        endpoint=websocket_endpoint,
+        heartbeat_interval=30,  # 30 seconds
+        heartbeat_max_missed=3,
+    )
+
+    client = test_client_factory(router)
+    with client.websocket_connect("/ws") as websocket:
+        websocket.send_text("Hello")
+        data = websocket.receive_text()
+        assert data == "Echo: Hello"

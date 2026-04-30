@@ -68,6 +68,8 @@ def request_response(
 
 def websocket_session(
     func: Callable[[WebSocket], Awaitable[None]],
+    heartbeat_interval: float | None = None,
+    heartbeat_max_missed: int = 3,
 ) -> ASGIApp:
     """
     Takes a coroutine `func(session)`, and returns an ASGI application.
@@ -78,7 +80,12 @@ def websocket_session(
         session = WebSocket(scope, receive=receive, send=send)
 
         async def app(scope: Scope, receive: Receive, send: Send) -> None:
-            await func(session)
+            if heartbeat_interval is not None:
+                await session.start_heartbeat(heartbeat_interval, heartbeat_max_missed)
+            try:
+                await func(session)
+            finally:
+                await session.stop_heartbeat()
 
         await wrap_app_handling_exceptions(app, session)(scope, receive, send)
 
@@ -298,6 +305,8 @@ class WebSocketRoute(BaseRoute):
         *,
         name: str | None = None,
         middleware: Sequence[Middleware] | None = None,
+        heartbeat_interval: float | None = None,
+        heartbeat_max_missed: int = 3,
     ) -> None:
         assert path.startswith("/"), "Routed paths must start with '/'"
         self.path = path
@@ -309,7 +318,7 @@ class WebSocketRoute(BaseRoute):
             endpoint_handler = endpoint_handler.func
         if inspect.isfunction(endpoint_handler) or inspect.ismethod(endpoint_handler):
             # Endpoint is function or method. Treat it as `func(websocket)`.
-            self.app = websocket_session(endpoint)
+            self.app = websocket_session(endpoint, heartbeat_interval, heartbeat_max_missed)
         else:
             # Endpoint is a class. Treat it as ASGI.
             self.app = endpoint
@@ -742,6 +751,14 @@ class Router:
         path: str,
         endpoint: Callable[[WebSocket], Awaitable[None]],
         name: str | None = None,
+        heartbeat_interval: float | None = None,
+        heartbeat_max_missed: int = 3,
     ) -> None:  # pragma: no cover
-        route = WebSocketRoute(path, endpoint=endpoint, name=name)
+        route = WebSocketRoute(
+            path,
+            endpoint=endpoint,
+            name=name,
+            heartbeat_interval=heartbeat_interval,
+            heartbeat_max_missed=heartbeat_max_missed,
+        )
         self.routes.append(route)
