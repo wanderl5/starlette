@@ -773,7 +773,6 @@ def test_router_add_websocket_route_with_heartbeat(test_client_factory: TestClie
 
 def test_websocket_heartbeat_cancel_on_close(test_client_factory: TestClientFactory) -> None:
     """Test that heartbeat is stopped when connection is closed."""
-    from starlette.routing import WebSocketRoute, Router
 
     async def websocket_endpoint(websocket: WebSocket) -> None:
         await websocket.accept()
