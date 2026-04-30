@@ -6,7 +6,6 @@ from collections.abc import AsyncIterator, Iterable
 from typing import Any, cast
 
 import anyio
-from anyio.abc import TaskGroup
 
 from starlette.requests import HTTPConnection, StateT
 from starlette.responses import Response
@@ -37,7 +36,8 @@ class WebSocket(HTTPConnection[StateT]):
         self._heartbeat_interval: float | None = None
         self._heartbeat_max_missed: int = 3
         self._missed_pongs: int = 0
-        self._last_activity: float = 0.0
+        self._heartbeat_task_group: anyio.TaskGroup | None = None
+        self._heartbeat_stop_event: anyio.Event | None = None
 
     async def receive(self) -> Message:
         """
@@ -49,46 +49,19 @@ class WebSocket(HTTPConnection[StateT]):
             if message_type != "websocket.connect":
                 raise RuntimeError(f'Expected ASGI message "websocket.connect", but got {message_type!r}')
             self.client_state = WebSocketState.CONNECTED
-            self._last_activity = anyio.current_time()
             return message
         elif self.client_state == WebSocketState.CONNECTED:
-            if self._heartbeat_interval is not None:
-                # With heartbeat enabled, use timeout
-                while True:
-                    timeout = self._heartbeat_interval
-                    try:
-                        with anyio.fail_after(timeout):
-                            message = await self._receive()
-                    except TimeoutError:
-                        self._missed_pongs += 1
-                        if self._missed_pongs >= self._heartbeat_max_missed:
-                            await self.close(code=1001, reason="Heartbeat timeout")
-                            raise WebSocketDisconnect(code=1001, reason="Heartbeat timeout")
-                        continue
-                    
-                    message_type = message["type"]
-                    if message_type not in {"websocket.receive", "websocket.disconnect"}:
-                        raise RuntimeError(
-                            f'Expected ASGI message "websocket.receive" or "websocket.disconnect", but got {message_type!r}'
-                        )
-                    if message_type == "websocket.disconnect":
-                        self.client_state = WebSocketState.DISCONNECTED
-                    # Reset activity tracking
-                    self._missed_pongs = 0
-                    self._last_activity = anyio.current_time()
-                    return message
-            else:
-                # Without heartbeat, normal receive
-                message = await self._receive()
-                message_type = message["type"]
-                if message_type not in {"websocket.receive", "websocket.disconnect"}:
-                    raise RuntimeError(
-                        f'Expected ASGI message "websocket.receive" or "websocket.disconnect", but got {message_type!r}'
-                    )
-                if message_type == "websocket.disconnect":
-                    self.client_state = WebSocketState.DISCONNECTED
-                self._last_activity = anyio.current_time()
-                return message
+            message = await self._receive()
+            message_type = message["type"]
+            if message_type not in {"websocket.receive", "websocket.disconnect"}:
+                raise RuntimeError(
+                    f'Expected ASGI message "websocket.receive" or "websocket.disconnect", but got {message_type!r}'
+                )
+            if message_type == "websocket.disconnect":
+                self.client_state = WebSocketState.DISCONNECTED
+            # Reset missed pongs on any received message
+            self._missed_pongs = 0
+            return message
         else:
             raise RuntimeError('Cannot call "receive" once a disconnect message has been received.')
 
@@ -96,16 +69,59 @@ class WebSocket(HTTPConnection[StateT]):
         """
         Start the heartbeat mechanism.
         """
+        if self._heartbeat_task_group is not None:
+            # Already running
+            return
+
         self._heartbeat_interval = interval
         self._heartbeat_max_missed = max_missed
         self._missed_pongs = 0
-        self._last_activity = anyio.current_time()
+        self._heartbeat_stop_event = anyio.Event()
+        self._heartbeat_task_group = anyio.create_task_group()
+        await self._heartbeat_task_group.__aenter__()
+        self._heartbeat_task_group.start_soon(self._heartbeat_loop)
 
     async def stop_heartbeat(self) -> None:
         """
         Stop the heartbeat mechanism.
         """
-        self._heartbeat_interval = None
+        if self._heartbeat_stop_event is not None:
+            self._heartbeat_stop_event.set()
+        if self._heartbeat_task_group is not None:
+            try:
+                await self._heartbeat_task_group.__aexit__(None, None, None)
+            except Exception:
+                pass
+            finally:
+                self._heartbeat_task_group = None
+                self._heartbeat_interval = None
+
+    async def _heartbeat_loop(self) -> None:
+        """
+        Background task that tracks heartbeat activity and closes the
+        connection on timeout.
+        """
+        assert self._heartbeat_interval is not None
+        assert self._heartbeat_stop_event is not None
+
+        try:
+            while True:
+                try:
+                    with anyio.fail_after(self._heartbeat_interval):
+                        await self._heartbeat_stop_event.wait()
+                        break
+                except TimeoutError:
+                    pass
+
+                self._missed_pongs += 1
+                if self._missed_pongs >= self._heartbeat_max_missed:
+                    try:
+                        await self.close(code=1001, reason="Heartbeat timeout")
+                    except Exception:
+                        pass
+                    break
+        except Exception:
+            pass
 
     async def send(self, message: Message) -> None:
         """
