@@ -18,7 +18,7 @@ from starlette._utils import get_route_path, is_async_callable
 from starlette.concurrency import run_in_threadpool
 from starlette.convertors import CONVERTOR_TYPES, Convertor
 from starlette.datastructures import URL, Headers, URLPath
-from starlette.exceptions import HTTPException
+from starlette.exceptions import HTTPException, RequestValidationError
 from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse, RedirectResponse, Response
@@ -243,7 +243,16 @@ class Route(BaseRoute):
             if match:
                 matched_params = match.groupdict()
                 for key, value in matched_params.items():
-                    matched_params[key] = self.param_convertors[key].convert(value)
+                    convertor = self.param_convertors[key]
+                    try:
+                        matched_params[key] = convertor.convert(value)
+                    except Exception:
+                        expected_type = convertor.type_name or type(convertor).__name__
+                        raise RequestValidationError(
+                            param_name=key,
+                            expected_type=expected_type,
+                            actual_value=value,
+                        )
                 path_params = dict(scope.get("path_params", {}))
                 path_params.update(matched_params)
                 child_scope = {"endpoint": self.endpoint, "path_params": path_params}
@@ -328,7 +337,16 @@ class WebSocketRoute(BaseRoute):
             if match:
                 matched_params = match.groupdict()
                 for key, value in matched_params.items():
-                    matched_params[key] = self.param_convertors[key].convert(value)
+                    convertor = self.param_convertors[key]
+                    try:
+                        matched_params[key] = convertor.convert(value)
+                    except Exception:
+                        expected_type = convertor.type_name or type(convertor).__name__
+                        raise RequestValidationError(
+                            param_name=key,
+                            expected_type=expected_type,
+                            actual_value=value,
+                        )
                 path_params = dict(scope.get("path_params", {}))
                 path_params.update(matched_params)
                 child_scope = {"endpoint": self.endpoint, "path_params": path_params}
@@ -393,7 +411,16 @@ class Mount(BaseRoute):
             if match:
                 matched_params = match.groupdict()
                 for key, value in matched_params.items():
-                    matched_params[key] = self.param_convertors[key].convert(value)
+                    convertor = self.param_convertors[key]
+                    try:
+                        matched_params[key] = convertor.convert(value)
+                    except Exception:
+                        expected_type = convertor.type_name or type(convertor).__name__
+                        raise RequestValidationError(
+                            param_name=key,
+                            expected_type=expected_type,
+                            actual_value=value,
+                        )
                 remaining_path = "/" + matched_params.pop("path")
                 matched_path = route_path[: -len(remaining_path)]
                 path_params = dict(scope.get("path_params", {}))
@@ -476,7 +503,16 @@ class Host(BaseRoute):
             if match:
                 matched_params = match.groupdict()
                 for key, value in matched_params.items():
-                    matched_params[key] = self.param_convertors[key].convert(value)
+                    convertor = self.param_convertors[key]
+                    try:
+                        matched_params[key] = convertor.convert(value)
+                    except Exception:
+                        expected_type = convertor.type_name or type(convertor).__name__
+                        raise RequestValidationError(
+                            param_name=key,
+                            expected_type=expected_type,
+                            actual_value=value,
+                        )
                 path_params = dict(scope.get("path_params", {}))
                 path_params.update(matched_params)
                 child_scope = {"path_params": path_params, "endpoint": self.app}

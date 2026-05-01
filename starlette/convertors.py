@@ -9,6 +9,7 @@ T = TypeVar("T")
 
 class Convertor(Generic[T]):
     regex: ClassVar[str] = ""
+    type_name: ClassVar[str] = ""
 
     def convert(self, value: str) -> T:
         raise NotImplementedError()  # pragma: no cover
@@ -19,6 +20,7 @@ class Convertor(Generic[T]):
 
 class StringConvertor(Convertor[str]):
     regex = "[^/]+"
+    type_name = "str"
 
     def convert(self, value: str) -> str:
         return value
@@ -32,6 +34,7 @@ class StringConvertor(Convertor[str]):
 
 class PathConvertor(Convertor[str]):
     regex = ".*"
+    type_name = "path"
 
     def convert(self, value: str) -> str:
         return str(value)
@@ -41,7 +44,8 @@ class PathConvertor(Convertor[str]):
 
 
 class IntegerConvertor(Convertor[int]):
-    regex = "[0-9]+"
+    regex = "[^/]+"
+    type_name = "int"
 
     def convert(self, value: str) -> int:
         return int(value)
@@ -53,7 +57,8 @@ class IntegerConvertor(Convertor[int]):
 
 
 class FloatConvertor(Convertor[float]):
-    regex = r"[0-9]+(\.[0-9]+)?"
+    regex = "[^/]+"
+    type_name = "float"
 
     def convert(self, value: str) -> float:
         return float(value)
@@ -67,7 +72,8 @@ class FloatConvertor(Convertor[float]):
 
 
 class UUIDConvertor(Convertor[uuid.UUID]):
-    regex = "[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}"
+    regex = "[^/]+"
+    type_name = "uuid"
 
     def convert(self, value: str) -> uuid.UUID:
         return uuid.UUID(value)

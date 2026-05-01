@@ -11,8 +11,9 @@ import pytest
 from typing_extensions import Never
 
 from starlette.applications import Starlette
-from starlette.exceptions import HTTPException
+from starlette.exceptions import HTTPException, RequestValidationError
 from starlette.middleware import Middleware
+from starlette.middleware.exceptions import ExceptionMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Host, Mount, NoMatchFound, Route, Router, WebSocketRoute
@@ -1179,4 +1180,84 @@ def test_paths_with_root_path(test_client_factory: TestClientFactory) -> None:
         "name": "queue_path",
         "path": "/root/root-queue/path",
         "root_path": "/root",
+    }
+
+
+def test_route_convertor_validation_error(test_client_factory: TestClientFactory) -> None:
+    def handler(request: Request) -> JSONResponse:
+        return JSONResponse({"ok": True})
+
+    routes = [
+        Route("/int/{param:int}", handler),
+        Route("/float/{param:float}", handler),
+        Route("/uuid/{param:uuid}", handler),
+    ]
+    app = ExceptionMiddleware(Router(routes=routes))
+    client = test_client_factory(app)
+
+    # Test integer validation error
+    response = client.get("/int/abc")
+    assert response.status_code == 422
+    assert response.json() == {
+        "param_name": "param",
+        "expected_type": "int",
+        "actual_value": "abc",
+    }
+
+    # Test float validation error
+    response = client.get("/float/abc")
+    assert response.status_code == 422
+    assert response.json() == {
+        "param_name": "param",
+        "expected_type": "float",
+        "actual_value": "abc",
+    }
+
+    # Test UUID validation error
+    response = client.get("/uuid/abc")
+    assert response.status_code == 422
+    assert response.json() == {
+        "param_name": "param",
+        "expected_type": "uuid",
+        "actual_value": "abc",
+    }
+
+
+def test_custom_request_validation_error_handler(test_client_factory: TestClientFactory) -> None:
+    def handler(request: Request) -> JSONResponse:
+        return JSONResponse({"ok": True})
+
+    def custom_error_handler(request: Request, exc: Exception) -> JSONResponse:
+        assert isinstance(exc, RequestValidationError)
+        return JSONResponse(
+            {"error": "custom", "field": exc.param_name},
+            status_code=400,
+        )
+
+    routes = [Route("/int/{param:int}", handler)]
+    app = ExceptionMiddleware(Router(routes=routes), handlers={
+        RequestValidationError: custom_error_handler,
+    })
+    client = test_client_factory(app)
+
+    response = client.get("/int/abc")
+    assert response.status_code == 400
+    assert response.json() == {"error": "custom", "field": "param"}
+
+
+def test_request_validation_error_with_starlette_app(test_client_factory: TestClientFactory) -> None:
+    def handler(request: Request) -> JSONResponse:
+        return JSONResponse({"ok": True})
+
+    app = Starlette(routes=[
+        Route("/int/{param:int}", handler),
+    ])
+    client = test_client_factory(app)
+
+    response = client.get("/int/abc")
+    assert response.status_code == 422
+    assert response.json() == {
+        "param_name": "param",
+        "expected_type": "int",
+        "actual_value": "abc",
     }

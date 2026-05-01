@@ -8,9 +8,9 @@ from starlette._exception_handler import (
     StatusHandlers,
     wrap_app_handling_exceptions,
 )
-from starlette.exceptions import HTTPException, WebSocketException
+from starlette.exceptions import HTTPException, RequestValidationError, WebSocketException
 from starlette.requests import Request
-from starlette.responses import PlainTextResponse, Response
+from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import ASGIApp, ExceptionHandler, Receive, Scope, Send
 from starlette.websockets import WebSocket
 
@@ -27,6 +27,7 @@ class ExceptionMiddleware:
         self._status_handlers: StatusHandlers = {}
         self._exception_handlers: ExceptionHandlers = {
             HTTPException: self.http_exception,
+            RequestValidationError: self.request_validation_error,
             WebSocketException: self.websocket_exception,
         }
         if handlers is not None:  # pragma: no branch
@@ -67,6 +68,15 @@ class ExceptionMiddleware:
         if exc.status_code in {204, 304}:
             return Response(status_code=exc.status_code, headers=exc.headers)
         return PlainTextResponse(exc.detail, status_code=exc.status_code, headers=exc.headers)
+
+    async def request_validation_error(self, request: Request, exc: Exception) -> Response:
+        assert isinstance(exc, RequestValidationError)
+        content = {
+            "param_name": exc.param_name,
+            "expected_type": exc.expected_type,
+            "actual_value": exc.actual_value,
+        }
+        return JSONResponse(content, status_code=exc.status_code, headers=exc.headers)
 
     async def websocket_exception(self, websocket: WebSocket, exc: Exception) -> None:
         assert isinstance(exc, WebSocketException)
