@@ -192,12 +192,11 @@ class BaseHTTPMiddleware:
             async with anyio.create_task_group() as task_group:
                 try:
                     response = await self.dispatch_func(request, call_next)
-                except Exception:
+                    await response(scope, wrapped_receive, send)
+                    response_sent.set()
+                    recv_stream.close()
+                finally:
                     await request.run_cleanup_callbacks()
-                    raise
-                await response(scope, wrapped_receive, send)
-                response_sent.set()
-                recv_stream.close()
         if app_exc is not None and not exception_already_raised:
             raise app_exc
 

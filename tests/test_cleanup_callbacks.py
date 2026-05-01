@@ -167,17 +167,21 @@ def test_cleanup_callback_from_middleware_exception(test_client_factory: TestCli
     assert cleanup_order == [2, 1]
 
 
-def test_cleanup_callback_from_middleware_after_next(
+def test_cleanup_callback_from_middleware_after_next_exception(
     caplog: pytest.LogCaptureFixture, test_client_factory: TestClientFactory
 ) -> None:
     from starlette.middleware.base import BaseHTTPMiddleware
 
     cleanup_order: list[int] = []
 
+    async def failing_callback() -> None:
+        raise RuntimeError("Middleware callback failed")
+
     class FailingMiddleware(BaseHTTPMiddleware):
-        async def dispatch(self, request: Request, call_next):
+        async def dispatch(self, request, call_next):
+            request.add_cleanup_callback(failing_callback)
             request.add_cleanup_callback(lambda: cleanup_order.append(1))
-            response = await call_next(request)
+            await call_next(request)
             raise RuntimeError("Middleware exception after next")
 
     async def homepage(request: Request) -> PlainTextResponse:
@@ -188,8 +192,96 @@ def test_cleanup_callback_from_middleware_after_next(
     client = test_client_factory(app)
     with pytest.raises(RuntimeError, match="Middleware exception after next"):
         client.get("/")
-    assert cleanup_order == [1]
+    assert cleanup_order == [2, 1]
     assert any("Cleanup callback raised an exception" in record.message for record in caplog.records)
+
+
+def test_cleanup_callback_from_exception_middleware(
+    caplog: pytest.LogCaptureFixture, test_client_factory: TestClientFactory
+) -> None:
+    from starlette.middleware.exceptions import ExceptionMiddleware
+
+    cleanup_order: list[int] = []
+
+    async def homepage(request: Request) -> PlainTextResponse:
+        request.add_cleanup_callback(lambda: cleanup_order.append(2))
+        return PlainTextResponse("OK")
+
+    class CustomExceptionMiddleware(ExceptionMiddleware):
+        async def __call__(self, scope, receive, send):
+            if scope["type"] not in ("http", "websocket"):
+                await self.app(scope, receive, send)
+                return
+
+            scope["starlette.exception_handlers"] = (
+                self._exception_handlers,
+                self._status_handlers,
+            )
+
+            conn: Request
+            if scope["type"] == "http":
+                conn = Request(scope, receive, send)
+                conn.add_cleanup_callback(lambda: cleanup_order.append(1))
+            else:
+                from starlette.websockets import WebSocket
+                conn = WebSocket(scope, receive, send)
+
+            try:
+                from starlette._exception_handler import wrap_app_handling_exceptions
+                await wrap_app_handling_exceptions(self.app, conn)(scope, receive, send)
+            finally:
+                await conn.run_cleanup_callbacks()
+
+    router = Router(routes=[Route("/", homepage)])
+    app = CustomExceptionMiddleware(router)
+    client = test_client_factory(app)
+    response = client.get("/")
+    assert response.status_code == 200
+    assert cleanup_order == [2, 1]
+
+
+def test_cleanup_callback_from_exception_middleware_on_exception(
+    test_client_factory: TestClientFactory
+) -> None:
+    from starlette.middleware.exceptions import ExceptionMiddleware
+
+    cleanup_order: list[int] = []
+
+    async def homepage(request: Request) -> PlainTextResponse:
+        request.add_cleanup_callback(lambda: cleanup_order.append(2))
+        raise RuntimeError("Handler exception")
+
+    class CustomExceptionMiddleware(ExceptionMiddleware):
+        async def __call__(self, scope, receive, send):
+            if scope["type"] not in ("http", "websocket"):
+                await self.app(scope, receive, send)
+                return
+
+            scope["starlette.exception_handlers"] = (
+                self._exception_handlers,
+                self._status_handlers,
+            )
+
+            conn: Request
+            if scope["type"] == "http":
+                conn = Request(scope, receive, send)
+                conn.add_cleanup_callback(lambda: cleanup_order.append(1))
+            else:
+                from starlette.websockets import WebSocket
+                conn = WebSocket(scope, receive, send)
+
+            try:
+                from starlette._exception_handler import wrap_app_handling_exceptions
+                await wrap_app_handling_exceptions(self.app, conn)(scope, receive, send)
+            finally:
+                await conn.run_cleanup_callbacks()
+
+    router = Router(routes=[Route("/", homepage)])
+    app = CustomExceptionMiddleware(router)
+    client = test_client_factory(app)
+    with pytest.raises(RuntimeError, match="Handler exception"):
+        client.get("/")
+    assert cleanup_order == [2, 1]
 
 
 def test_cleanup_callback_shared_via_scope(test_client_factory: TestClientFactory) -> None:
