@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import enum
 import json
-from collections.abc import AsyncIterator, Iterable
+import logging
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from typing import Any, cast
 
 from starlette.requests import HTTPConnection, StateT
 from starlette.responses import Response
 from starlette.types import Message, Receive, Scope, Send
+
+logger = logging.getLogger(__name__)
+
+CleanupCallback = Callable[[], Awaitable[None] | None]
 
 
 class WebSocketState(enum.Enum):
@@ -31,6 +36,19 @@ class WebSocket(HTTPConnection[StateT]):
         self._send = send
         self.client_state = WebSocketState.CONNECTING
         self.application_state = WebSocketState.CONNECTING
+        self._cleanup_callbacks: list[CleanupCallback] = []
+
+    def add_cleanup_callback(self, callback: CleanupCallback) -> None:
+        self._cleanup_callbacks.append(callback)
+
+    async def run_cleanup_callbacks(self) -> None:
+        for callback in reversed(self._cleanup_callbacks):
+            try:
+                result = callback()
+                if result is not None:
+                    await result
+            except Exception as exc:
+                logger.exception("Cleanup callback raised an exception")
 
     async def receive(self) -> Message:
         """
