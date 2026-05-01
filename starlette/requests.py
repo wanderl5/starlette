@@ -214,6 +214,7 @@ async def empty_send(message: Message) -> NoReturn:
 
 
 CleanupCallback = Callable[[], Awaitable[None] | None]
+_CLEANUP_CALLBACKS_KEY = "starlette.cleanup_callbacks"
 
 
 class Request(HTTPConnection[StateT]):
@@ -227,18 +228,26 @@ class Request(HTTPConnection[StateT]):
         self._stream_consumed = False
         self._is_disconnected = False
         self._form = None
-        self._cleanup_callbacks: list[CleanupCallback] = []
+
+    @property
+    def _cleanup_callbacks(self) -> list[CleanupCallback]:
+        self.scope.setdefault("state", {})
+        if _CLEANUP_CALLBACKS_KEY not in self.scope["state"]:
+            self.scope["state"][_CLEANUP_CALLBACKS_KEY] = []
+        return self.scope["state"][_CLEANUP_CALLBACKS_KEY]
 
     def add_cleanup_callback(self, callback: CleanupCallback) -> None:
         self._cleanup_callbacks.append(callback)
 
     async def run_cleanup_callbacks(self) -> None:
-        for callback in reversed(self._cleanup_callbacks):
+        callbacks = self._cleanup_callbacks
+        self.scope["state"][_CLEANUP_CALLBACKS_KEY] = []
+        for callback in reversed(callbacks):
             try:
                 result = callback()
                 if result is not None:
                     await result
-            except Exception as exc:
+            except Exception:
                 logger.exception("Cleanup callback raised an exception")
 
     @property

@@ -13,6 +13,7 @@ from starlette.types import Message, Receive, Scope, Send
 logger = logging.getLogger(__name__)
 
 CleanupCallback = Callable[[], Awaitable[None] | None]
+_CLEANUP_CALLBACKS_KEY = "starlette.cleanup_callbacks"
 
 
 class WebSocketState(enum.Enum):
@@ -36,18 +37,26 @@ class WebSocket(HTTPConnection[StateT]):
         self._send = send
         self.client_state = WebSocketState.CONNECTING
         self.application_state = WebSocketState.CONNECTING
-        self._cleanup_callbacks: list[CleanupCallback] = []
+
+    @property
+    def _cleanup_callbacks(self) -> list[CleanupCallback]:
+        self.scope.setdefault("state", {})
+        if _CLEANUP_CALLBACKS_KEY not in self.scope["state"]:
+            self.scope["state"][_CLEANUP_CALLBACKS_KEY] = []
+        return self.scope["state"][_CLEANUP_CALLBACKS_KEY]
 
     def add_cleanup_callback(self, callback: CleanupCallback) -> None:
         self._cleanup_callbacks.append(callback)
 
     async def run_cleanup_callbacks(self) -> None:
-        for callback in reversed(self._cleanup_callbacks):
+        callbacks = self._cleanup_callbacks
+        self.scope["state"][_CLEANUP_CALLBACKS_KEY] = []
+        for callback in reversed(callbacks):
             try:
                 result = callback()
                 if result is not None:
                     await result
-            except Exception as exc:
+            except Exception:
                 logger.exception("Cleanup callback raised an exception")
 
     async def receive(self) -> Message:
