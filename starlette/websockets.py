@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 
 CleanupCallback = Callable[[], Awaitable[None] | None]
 _CLEANUP_CALLBACKS_KEY = "starlette.cleanup_callbacks"
+_CLEANUP_RAN_KEY = "starlette.cleanup_ran"
 
 
 class WebSocketState(enum.Enum):
@@ -43,14 +44,19 @@ class WebSocket(HTTPConnection[StateT]):
         self.scope.setdefault("state", {})
         if _CLEANUP_CALLBACKS_KEY not in self.scope["state"]:
             self.scope["state"][_CLEANUP_CALLBACKS_KEY] = []
-        return self.scope["state"][_CLEANUP_CALLBACKS_KEY]
+        from typing import cast
+        return cast(list[CleanupCallback], self.scope["state"][_CLEANUP_CALLBACKS_KEY])
 
     def add_cleanup_callback(self, callback: CleanupCallback) -> None:
         self._cleanup_callbacks.append(callback)
 
     async def run_cleanup_callbacks(self) -> None:
+        state = self.scope.setdefault("state", {})
+        if state.get(_CLEANUP_RAN_KEY, False):
+            return
         callbacks = self._cleanup_callbacks
-        self.scope["state"][_CLEANUP_CALLBACKS_KEY] = []
+        state[_CLEANUP_CALLBACKS_KEY] = []
+        state[_CLEANUP_RAN_KEY] = True
         for callback in reversed(callbacks):
             try:
                 result = callback()

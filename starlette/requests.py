@@ -215,6 +215,7 @@ async def empty_send(message: Message) -> NoReturn:
 
 CleanupCallback = Callable[[], Awaitable[None] | None]
 _CLEANUP_CALLBACKS_KEY = "starlette.cleanup_callbacks"
+_CLEANUP_RAN_KEY = "starlette.cleanup_ran"
 
 
 class Request(HTTPConnection[StateT]):
@@ -234,14 +235,18 @@ class Request(HTTPConnection[StateT]):
         self.scope.setdefault("state", {})
         if _CLEANUP_CALLBACKS_KEY not in self.scope["state"]:
             self.scope["state"][_CLEANUP_CALLBACKS_KEY] = []
-        return self.scope["state"][_CLEANUP_CALLBACKS_KEY]
+        return cast(list[CleanupCallback], self.scope["state"][_CLEANUP_CALLBACKS_KEY])
 
     def add_cleanup_callback(self, callback: CleanupCallback) -> None:
         self._cleanup_callbacks.append(callback)
 
     async def run_cleanup_callbacks(self) -> None:
+        state = self.scope.setdefault("state", {})
+        if state.get(_CLEANUP_RAN_KEY, False):
+            return
         callbacks = self._cleanup_callbacks
-        self.scope["state"][_CLEANUP_CALLBACKS_KEY] = []
+        state[_CLEANUP_CALLBACKS_KEY] = []
+        state[_CLEANUP_RAN_KEY] = True
         for callback in reversed(callbacks):
             try:
                 result = callback()

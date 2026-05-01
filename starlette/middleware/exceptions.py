@@ -60,7 +60,10 @@ class ExceptionMiddleware:
         else:
             conn = WebSocket(scope, receive, send)
 
-        await wrap_app_handling_exceptions(self.app, conn)(scope, receive, send)
+        try:
+            await wrap_app_handling_exceptions(self.app, conn)(scope, receive, send)
+        finally:
+            await conn.run_cleanup_callbacks()
 
     async def http_exception(self, request: Request, exc: Exception) -> Response:
         assert isinstance(exc, HTTPException)
