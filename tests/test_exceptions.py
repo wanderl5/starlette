@@ -4,7 +4,7 @@ from typing import Any
 import pytest
 from pytest import MonkeyPatch
 
-from starlette.exceptions import HTTPException, WebSocketException
+from starlette.exceptions import HTTPException, RequestValidationError, WebSocketException
 from starlette.middleware.exceptions import ExceptionMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse
@@ -222,3 +222,37 @@ def test_handlers_annotations() -> None:
 
     ExceptionMiddleware(router, handlers={Exception: sync_catch_all_handler})
     ExceptionMiddleware(router, handlers={Exception: async_catch_all_handler})
+
+
+def test_request_validation_error_init() -> None:
+    exc = RequestValidationError(
+        param_name="user_id",
+        expected_type="int",
+        actual_value="abc123",
+    )
+    assert exc.param_name == "user_id"
+    assert exc.expected_type == "int"
+    assert exc.actual_value == "abc123"
+    assert exc.status_code == 422
+    assert "user_id" in exc.detail
+    assert "int" in exc.detail
+    assert "abc123" in exc.detail
+
+
+def test_request_validation_error_with_custom_headers() -> None:
+    exc = RequestValidationError(
+        param_name="id",
+        expected_type="uuid",
+        actual_value="invalid-uuid",
+        headers={"X-Custom": "header-value"},
+    )
+    assert exc.headers == {"X-Custom": "header-value"}
+
+
+def test_request_validation_error_repr() -> None:
+    exc = RequestValidationError("param", "int", "abc")
+    repr_str = repr(exc)
+    assert "RequestValidationError" in repr_str
+    assert "param" in repr_str
+    assert "int" in repr_str
+    assert "abc" in repr_str
