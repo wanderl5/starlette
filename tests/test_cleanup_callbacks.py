@@ -5,7 +5,6 @@ import pytest
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 from starlette.routing import Route, Router
-from starlette.types import Receive, Scope, Send
 from tests.types import TestClientFactory
 
 
@@ -39,7 +38,9 @@ def test_cleanup_callback_on_exception(test_client_factory: TestClientFactory) -
     assert cleanup_order == [2, 1]
 
 
-def test_cleanup_callback_with_exception(test_client_factory: TestClientFactory) -> None:
+def test_cleanup_callback_with_exception(
+    caplog: pytest.LogCaptureFixture, test_client_factory: TestClientFactory
+) -> None:
     cleanup_order: list[int] = []
 
     async def failing_callback() -> None:
@@ -56,6 +57,7 @@ def test_cleanup_callback_with_exception(test_client_factory: TestClientFactory)
     response = client.get("/")
     assert response.status_code == 200
     assert cleanup_order == [2, 1]
+    assert any("Cleanup callback raised an exception" in record.message for record in caplog.records)
 
 
 def test_async_cleanup_callback(test_client_factory: TestClientFactory) -> None:
@@ -121,3 +123,98 @@ def test_cleanup_callback_on_exception_handler(test_client_factory: TestClientFa
     assert response.status_code == 400
     assert "Handled:" in response.text
     assert cleanup_order == [1]
+
+
+def test_cleanup_callback_from_middleware(test_client_factory: TestClientFactory) -> None:
+    from starlette.middleware.base import BaseHTTPMiddleware
+
+    cleanup_order: list[int] = []
+
+    class CustomMiddleware(BaseHTTPMiddleware):
+        async def dispatch(self, request: Request, call_next):
+            request.add_cleanup_callback(lambda: cleanup_order.append(1))
+            return await call_next(request)
+
+    async def homepage(request: Request) -> PlainTextResponse:
+        request.add_cleanup_callback(lambda: cleanup_order.append(2))
+        return PlainTextResponse("OK")
+
+    app = CustomMiddleware(Router(routes=[Route("/", homepage)]))
+    client = test_client_factory(app)
+    response = client.get("/")
+    assert response.status_code == 200
+    assert cleanup_order == [2, 1]
+
+
+def test_cleanup_callback_from_middleware_exception(test_client_factory: TestClientFactory) -> None:
+    from starlette.middleware.base import BaseHTTPMiddleware
+
+    cleanup_order: list[int] = []
+
+    class CustomMiddleware(BaseHTTPMiddleware):
+        async def dispatch(self, request: Request, call_next):
+            request.add_cleanup_callback(lambda: cleanup_order.append(1))
+            return await call_next(request)
+
+    async def homepage(request: Request) -> PlainTextResponse:
+        request.add_cleanup_callback(lambda: cleanup_order.append(2))
+        raise RuntimeError("Handler exception")
+
+    app = CustomMiddleware(Router(routes=[Route("/", homepage)]))
+    client = test_client_factory(app)
+    with pytest.raises(RuntimeError, match="Handler exception"):
+        client.get("/")
+    assert cleanup_order == [2, 1]
+
+
+def test_cleanup_callback_from_middleware_after_next(
+    caplog: pytest.LogCaptureFixture, test_client_factory: TestClientFactory
+) -> None:
+    from starlette.middleware.base import BaseHTTPMiddleware
+
+    cleanup_order: list[int] = []
+
+    class FailingMiddleware(BaseHTTPMiddleware):
+        async def dispatch(self, request: Request, call_next):
+            request.add_cleanup_callback(lambda: cleanup_order.append(1))
+            response = await call_next(request)
+            raise RuntimeError("Middleware exception after next")
+
+    async def homepage(request: Request) -> PlainTextResponse:
+        request.add_cleanup_callback(lambda: cleanup_order.append(2))
+        return PlainTextResponse("OK")
+
+    app = FailingMiddleware(Router(routes=[Route("/", homepage)]))
+    client = test_client_factory(app)
+    with pytest.raises(RuntimeError, match="Middleware exception after next"):
+        client.get("/")
+    assert cleanup_order == [1]
+    assert any("Cleanup callback raised an exception" in record.message for record in caplog.records)
+
+
+def test_cleanup_callback_shared_via_scope(test_client_factory: TestClientFactory) -> None:
+    cleanup_order: list[int] = []
+
+    async def homepage(request: Request) -> PlainTextResponse:
+        request.add_cleanup_callback(lambda: cleanup_order.append(2))
+        return PlainTextResponse("OK")
+
+    async def homepage_with_shared_callback(request: Request) -> PlainTextResponse:
+        request.add_cleanup_callback(lambda: cleanup_order.append(4))
+        return PlainTextResponse("OK")
+
+    app = Router(
+        routes=[
+            Route("/", homepage),
+            Route("/second", homepage_with_shared_callback),
+        ]
+    )
+    client = test_client_factory(app)
+
+    response = client.get("/")
+    assert response.status_code == 200
+    assert cleanup_order == [2]
+
+    response = client.get("/second")
+    assert response.status_code == 200
+    assert cleanup_order == [2, 4]

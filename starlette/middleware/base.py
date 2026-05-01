@@ -190,7 +190,11 @@ class BaseHTTPMiddleware:
         send_stream, recv_stream = streams
         with recv_stream, send_stream, collapse_excgroups():
             async with anyio.create_task_group() as task_group:
-                response = await self.dispatch_func(request, call_next)
+                try:
+                    response = await self.dispatch_func(request, call_next)
+                except Exception:
+                    await request.run_cleanup_callbacks()
+                    raise
                 await response(scope, wrapped_receive, send)
                 response_sent.set()
                 recv_stream.close()
