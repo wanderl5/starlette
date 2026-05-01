@@ -1183,81 +1183,224 @@ def test_paths_with_root_path(test_client_factory: TestClientFactory) -> None:
     }
 
 
-def test_route_convertor_validation_error(test_client_factory: TestClientFactory) -> None:
-    def handler(request: Request) -> JSONResponse:
-        return JSONResponse({"ok": True})
+def test_route_convertor_validation_error_with_custom_convertor(test_client_factory: TestClientFactory) -> None:
+    # 测试使用自定义转换器 - 这个转换器正则匹配任何字符串，但有额外的验证逻辑
+    from starlette.convertors import Convertor, register_url_convertor
+
+    class CustomIntConvertor(Convertor[int]):
+        regex = "[^/]+"  # 匹配任何非斜杠字符
+        type_name = "custom_int"
+
+        def convert(self, value: str) -> int:
+            num = int(value)
+            if num < 100:
+                raise ValueError("Number must be >= 100")
+            return num
+
+        def to_string(self, value: int) -> str:
+            return str(value)
+
+    # 注册转换器
+    try:
+        register_url_convertor("custom_int", CustomIntConvertor())
+
+        def handler(request: Request) -> JSONResponse:
+            return JSONResponse({"ok": True, "param": request.path_params["param"]})
+
+        routes = [
+            Route("/custom/{param:custom_int}", handler),
+        ]
+        app = ExceptionMiddleware(Router(routes=routes))
+        client = test_client_factory(app)
+
+        # 测试有效的值
+        response = client.get("/custom/123")
+        assert response.status_code == 200
+        assert response.json() == {"ok": True, "param": 123}
+
+        # 测试类型转换失败（数字但小于100）
+        response = client.get("/custom/50")
+        assert response.status_code == 422
+        assert response.json() == {
+            "param_name": "param",
+            "expected_type": "custom_int",
+            "actual_value": "50",
+        }
+
+        # 测试类型转换失败（非数字）
+        response = client.get("/custom/abc")
+        assert response.status_code == 422
+        assert response.json() == {
+            "param_name": "param",
+            "expected_type": "custom_int",
+            "actual_value": "abc",
+        }
+    finally:
+        # 清理注册的转换器
+        from starlette.convertors import CONVERTOR_TYPES
+        if "custom_int" in CONVERTOR_TYPES:
+            del CONVERTOR_TYPES["custom_int"]
+
+
+def test_conflicting_routes_still_work_correctly(test_client_factory: TestClientFactory) -> None:
+    # 测试路由仍然按照原有顺序匹配，不会因为我们的修改而改变行为
+    def int_handler(request: Request) -> JSONResponse:
+        return JSONResponse({"type": "int", "param": request.path_params["item_id"]})
+
+    def str_handler(request: Request) -> JSONResponse:
+        return JSONResponse({"type": "str", "param": request.path_params["item_id"]})
 
     routes = [
-        Route("/int/{param:int}", handler),
-        Route("/float/{param:float}", handler),
-        Route("/uuid/{param:uuid}", handler),
+        Route("/items/{item_id:int}", int_handler),
+        Route("/items/{item_id:str}", str_handler),
     ]
     app = ExceptionMiddleware(Router(routes=routes))
     client = test_client_factory(app)
 
-    # Test integer validation error
-    response = client.get("/int/abc")
-    assert response.status_code == 422
-    assert response.json() == {
-        "param_name": "param",
-        "expected_type": "int",
-        "actual_value": "abc",
-    }
+    # 测试int路由匹配
+    response = client.get("/items/123")
+    assert response.status_code == 200
+    assert response.json() == {"type": "int", "param": 123}
 
-    # Test float validation error
-    response = client.get("/float/abc")
-    assert response.status_code == 422
-    assert response.json() == {
-        "param_name": "param",
-        "expected_type": "float",
-        "actual_value": "abc",
-    }
-
-    # Test UUID validation error
-    response = client.get("/uuid/abc")
-    assert response.status_code == 422
-    assert response.json() == {
-        "param_name": "param",
-        "expected_type": "uuid",
-        "actual_value": "abc",
-    }
+    # 测试str路由匹配 - 由于int的正则是[0-9]+，所以abc不会匹配int路由，会继续匹配str路由
+    response = client.get("/items/abc")
+    assert response.status_code == 200
+    assert response.json() == {"type": "str", "param": "abc"}
 
 
 def test_custom_request_validation_error_handler(test_client_factory: TestClientFactory) -> None:
-    def handler(request: Request) -> JSONResponse:
-        return JSONResponse({"ok": True})
+    # 测试通过ExceptionMiddleware注册自定义错误处理器
+    from starlette.convertors import Convertor, register_url_convertor
 
-    def custom_error_handler(request: Request, exc: Exception) -> JSONResponse:
-        assert isinstance(exc, RequestValidationError)
-        return JSONResponse(
-            {"error": "custom", "field": exc.param_name},
-            status_code=400,
-        )
+    class ValidatingConvertor(Convertor[int]):
+        regex = "[^/]+"
+        type_name = "validating_int"
 
-    routes = [Route("/int/{param:int}", handler)]
-    app = ExceptionMiddleware(Router(routes=routes), handlers={
-        RequestValidationError: custom_error_handler,
-    })
-    client = test_client_factory(app)
+        def convert(self, value: str) -> int:
+            num = int(value)
+            if num < 0:
+                raise ValueError("Negative numbers not allowed")
+            return num
 
-    response = client.get("/int/abc")
-    assert response.status_code == 400
-    assert response.json() == {"error": "custom", "field": "param"}
+        def to_string(self, value: int) -> str:
+            return str(value)
+
+    try:
+        register_url_convertor("validating_int", ValidatingConvertor())
+
+        def handler(request: Request) -> JSONResponse:
+            return JSONResponse({"ok": True})
+
+        def custom_error_handler(request: Request, exc: Exception) -> JSONResponse:
+            assert isinstance(exc, RequestValidationError)
+            return JSONResponse(
+                {"error": "custom", "field": exc.param_name, "expected": exc.expected_type},
+                status_code=400,
+            )
+
+        routes = [Route("/test/{param:validating_int}", handler)]
+        app = ExceptionMiddleware(Router(routes=routes), handlers={
+            RequestValidationError: custom_error_handler,
+        })
+        client = test_client_factory(app)
+
+        # 测试自定义错误处理器
+        response = client.get("/test/-5")
+        assert response.status_code == 400
+        assert response.json() == {
+            "error": "custom",
+            "field": "param",
+            "expected": "validating_int",
+        }
+    finally:
+        from starlette.convertors import CONVERTOR_TYPES
+        if "validating_int" in CONVERTOR_TYPES:
+            del CONVERTOR_TYPES["validating_int"]
 
 
 def test_request_validation_error_with_starlette_app(test_client_factory: TestClientFactory) -> None:
-    def handler(request: Request) -> JSONResponse:
-        return JSONResponse({"ok": True})
+    # 测试通过Starlette的exception_handlers参数注册处理器
+    from starlette.convertors import Convertor, register_url_convertor
 
-    app = Starlette(routes=[
-        Route("/int/{param:int}", handler),
-    ])
-    client = test_client_factory(app)
+    class RangeConvertor(Convertor[int]):
+        regex = "[^/]+"
+        type_name = "range_int"
 
-    response = client.get("/int/abc")
-    assert response.status_code == 422
-    assert response.json() == {
-        "param_name": "param",
-        "expected_type": "int",
-        "actual_value": "abc",
-    }
+        def convert(self, value: str) -> int:
+            num = int(value)
+            if not (1 <= num <= 100):
+                raise ValueError("Number must be between 1 and 100")
+            return num
+
+        def to_string(self, value: int) -> str:
+            return str(value)
+
+    try:
+        register_url_convertor("range_int", RangeConvertor())
+
+        def handler(request: Request) -> JSONResponse:
+            return JSONResponse({"ok": True, "value": request.path_params["param"]})
+
+        def starlette_error_handler(request: Request, exc: Exception) -> JSONResponse:
+            assert isinstance(exc, RequestValidationError)
+            return JSONResponse(
+                {"detail": f"Invalid {exc.param_name}: {exc.actual_value}", "code": "VALIDATION_ERROR"},
+                status_code=422,
+            )
+
+        app = Starlette(
+            routes=[Route("/range/{param:range_int}", handler)],
+            exception_handlers={RequestValidationError: starlette_error_handler},
+        )
+        client = test_client_factory(app)
+
+        # 测试有效的值
+        response = client.get("/range/50")
+        assert response.status_code == 200
+        assert response.json() == {"ok": True, "value": 50}
+
+        # 测试通过Starlette注册的错误处理器
+        response = client.get("/range/150")
+        assert response.status_code == 422
+        assert response.json() == {
+            "detail": "Invalid param: 150",
+            "code": "VALIDATION_ERROR",
+        }
+    finally:
+        from starlette.convertors import CONVERTOR_TYPES
+        if "range_int" in CONVERTOR_TYPES:
+            del CONVERTOR_TYPES["range_int"]
+
+
+def test_non_conversion_exceptions_are_not_caught(test_client_factory: TestClientFactory) -> None:
+    # 测试非类型转换异常不会被包装成RequestValidationError
+    from starlette.convertors import Convertor, register_url_convertor
+
+    class BuggyConvertor(Convertor[int]):
+        regex = "[^/]+"
+        type_name = "buggy_int"
+
+        def convert(self, value: str) -> int:
+            # 抛出非类型转换的异常
+            raise RuntimeError("Something went wrong in the convertor")
+
+        def to_string(self, value: int) -> str:
+            return str(value)
+
+    try:
+        register_url_convertor("buggy_int", BuggyConvertor())
+
+        def handler(request: Request) -> JSONResponse:
+            return JSONResponse({"ok": True})
+
+        routes = [Route("/buggy/{param:buggy_int}", handler)]
+        app = Router(routes=routes)
+        client = test_client_factory(app, raise_server_exceptions=False)
+
+        # RuntimeError不应该被包装，应该作为500错误返回
+        response = client.get("/buggy/123")
+        assert response.status_code == 500
+    finally:
+        from starlette.convertors import CONVERTOR_TYPES
+        if "buggy_int" in CONVERTOR_TYPES:
+            del CONVERTOR_TYPES["buggy_int"]

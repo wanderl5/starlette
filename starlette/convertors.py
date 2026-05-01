@@ -44,7 +44,7 @@ class PathConvertor(Convertor[str]):
 
 
 class IntegerConvertor(Convertor[int]):
-    regex = "[^/]+"
+    regex = "[0-9]+"
     type_name = "int"
 
     def convert(self, value: str) -> int:
@@ -57,7 +57,7 @@ class IntegerConvertor(Convertor[int]):
 
 
 class FloatConvertor(Convertor[float]):
-    regex = "[^/]+"
+    regex = r"[0-9]+(\.[0-9]+)?"
     type_name = "float"
 
     def convert(self, value: str) -> float:
@@ -72,7 +72,7 @@ class FloatConvertor(Convertor[float]):
 
 
 class UUIDConvertor(Convertor[uuid.UUID]):
-    regex = "[^/]+"
+    regex = "[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}"
     type_name = "uuid"
 
     def convert(self, value: str) -> uuid.UUID:
