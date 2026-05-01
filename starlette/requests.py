@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import sys
-from collections.abc import AsyncGenerator, Iterator, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Mapping
 from http import cookies as http_cookies
 from typing import TYPE_CHECKING, Any, Generic, NoReturn, cast
 
@@ -13,6 +14,8 @@ from starlette.datastructures import URL, Address, FormData, Headers, QueryParam
 from starlette.exceptions import HTTPException
 from starlette.formparsers import FormParser, MultiPartException, MultiPartParser
 from starlette.types import Message, Receive, Scope, Send
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from python_multipart.multipart import parse_options_header
@@ -210,6 +213,9 @@ async def empty_send(message: Message) -> NoReturn:
     raise RuntimeError("Send channel has not been made available")
 
 
+CleanupCallback = Callable[[], Awaitable[None] | None]
+
+
 class Request(HTTPConnection[StateT]):
     _form: FormData | None
 
@@ -221,6 +227,19 @@ class Request(HTTPConnection[StateT]):
         self._stream_consumed = False
         self._is_disconnected = False
         self._form = None
+        self._cleanup_callbacks: list[CleanupCallback] = []
+
+    def add_cleanup_callback(self, callback: CleanupCallback) -> None:
+        self._cleanup_callbacks.append(callback)
+
+    async def run_cleanup_callbacks(self) -> None:
+        for callback in reversed(self._cleanup_callbacks):
+            try:
+                result = callback()
+                if result is not None:
+                    await result
+            except Exception as exc:
+                logger.exception("Cleanup callback raised an exception")
 
     @property
     def method(self) -> str:

@@ -61,7 +61,10 @@ def request_response(
             response = await f(request)
             await response(scope, receive, send)
 
-        await wrap_app_handling_exceptions(app, request)(scope, receive, send)
+        try:
+            await wrap_app_handling_exceptions(app, request)(scope, receive, send)
+        finally:
+            await request.run_cleanup_callbacks()
 
     return app
 
@@ -80,7 +83,10 @@ def websocket_session(
         async def app(scope: Scope, receive: Receive, send: Send) -> None:
             await func(session)
 
-        await wrap_app_handling_exceptions(app, session)(scope, receive, send)
+        try:
+            await wrap_app_handling_exceptions(app, session)(scope, receive, send)
+        finally:
+            await session.run_cleanup_callbacks()
 
     return app
 
