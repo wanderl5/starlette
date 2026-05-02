@@ -1180,3 +1180,73 @@ def test_paths_with_root_path(test_client_factory: TestClientFactory) -> None:
         "path": "/root/root-queue/path",
         "root_path": "/root",
     }
+
+
+def test_redirect_slashes_with_partial_match(test_client_factory: TestClientFactory) -> None:
+    """Test that we don't redirect when there's only a partial match (method not allowed)."""
+    def get_items(request: Request) -> Response:
+        return Response("Items", media_type="text/plain")
+
+    app = Router(
+        [
+            Route("/items/", endpoint=get_items, methods=["GET"]),
+        ]
+    )
+    client = test_client_factory(app)
+
+    # When we POST to /items (without trailing slash), we should not redirect
+    # and should instead return 404 directly
+    response = client.post("/items")
+    assert response.status_code == 404
+    assert response.text == "Not Found"
+
+    # When we GET to /items (without trailing slash), we should still redirect
+    response = client.get("/items")
+    assert response.status_code == 200
+    assert response.url == "http://testserver/items/"
+
+
+def test_redirect_slashes_with_full_match(test_client_factory: TestClientFactory) -> None:
+    """Test that we still redirect when there's a full match after adding/removing slash,
+    and no existing route conflicts on the current path."""
+    def get_items(request: Request) -> Response:
+        return Response("Items", media_type="text/plain")
+
+    app = Router(
+        [
+            Route("/items/", endpoint=get_items, methods=["GET"]),
+        ]
+    )
+    client = test_client_factory(app)
+
+    # GET to /items should still redirect to /items/ when there's no /items route
+    response = client.get("/items")
+    assert response.status_code == 200
+    assert response.url == "http://testserver/items/"
+
+
+def test_no_redirect_when_method_conflicts_with_existing_route(test_client_factory: TestClientFactory) -> None:
+    """Test that when there's a route on the current path (but with wrong method), we don't
+    redirect, but return 405 directly."""
+    def get_items(request: Request) -> Response:
+        return Response("Items", media_type="text/plain")
+
+    def create_item(request: Request) -> Response:
+        return Response("Created", media_type="text/plain")
+
+    app = Router(
+        [
+            Route("/items/", endpoint=get_items, methods=["GET"]),
+            Route("/items", endpoint=create_item, methods=["POST"]),
+        ]
+    )
+    client = test_client_factory(app)
+
+    # When GET to /items, there's already a /items route (POST), so we return 405
+    response = client.get("/items")
+    assert response.status_code == 405
+
+    # When POST to /items/, there's already a /items/ route (GET), so we return 405
+    response = client.post("/items/")
+    assert response.status_code == 405
+
