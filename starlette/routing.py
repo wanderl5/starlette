@@ -246,7 +246,7 @@ class Route(BaseRoute):
                     convertor = self.param_convertors[key]
                     try:
                         matched_params[key] = convertor.convert(value)
-                    except (ValueError, TypeError):
+                    except ValueError:
                         expected_type = convertor.type_name or type(convertor).__name__
                         raise RequestValidationError(
                             param_name=key,
@@ -340,7 +340,7 @@ class WebSocketRoute(BaseRoute):
                     convertor = self.param_convertors[key]
                     try:
                         matched_params[key] = convertor.convert(value)
-                    except (ValueError, TypeError):
+                    except ValueError:
                         expected_type = convertor.type_name or type(convertor).__name__
                         raise RequestValidationError(
                             param_name=key,
@@ -414,7 +414,7 @@ class Mount(BaseRoute):
                     convertor = self.param_convertors[key]
                     try:
                         matched_params[key] = convertor.convert(value)
-                    except (ValueError, TypeError):
+                    except ValueError:
                         expected_type = convertor.type_name or type(convertor).__name__
                         raise RequestValidationError(
                             param_name=key,
@@ -506,7 +506,7 @@ class Host(BaseRoute):
                     convertor = self.param_convertors[key]
                     try:
                         matched_params[key] = convertor.convert(value)
-                    except (ValueError, TypeError):
+                    except ValueError:
                         expected_type = convertor.type_name or type(convertor).__name__
                         raise RequestValidationError(
                             param_name=key,
