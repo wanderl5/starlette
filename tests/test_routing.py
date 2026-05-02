@@ -1372,6 +1372,123 @@ def test_request_validation_error_with_starlette_app(test_client_factory: TestCl
             del CONVERTOR_TYPES["range_int"]
 
 
+def test_builtin_convertors_routing_behavior(test_client_factory: TestClientFactory) -> None:
+    # 测试内置int/float/uuid转换器的路由行为 - 它们不会匹配非法值
+    def int_handler(request: Request) -> JSONResponse:
+        return JSONResponse({"type": "int", "param": request.path_params["item_id"]})
+
+    def float_handler(request: Request) -> JSONResponse:
+        return JSONResponse({"type": "float", "param": request.path_params["item_id"]})
+
+    def uuid_handler(request: Request) -> JSONResponse:
+        return JSONResponse({"type": "uuid", "param": str(request.path_params["item_id"])})
+
+    def str_handler(request: Request) -> JSONResponse:
+        return JSONResponse({"type": "str", "param": request.path_params["item_id"]})
+
+    def fallback_handler(request: Request) -> JSONResponse:
+        return JSONResponse({"type": "fallback"})
+
+    # 测试int路由
+    int_routes = [
+        Route("/int-test/{item_id:int}", int_handler),
+        Route("/int-test/{item_id:str}", str_handler),
+    ]
+    int_app = ExceptionMiddleware(Router(routes=int_routes))
+    int_client = test_client_factory(int_app)
+    
+    # int类型合法值匹配成功
+    response = int_client.get("/int-test/123")
+    assert response.status_code == 200
+    assert response.json() == {"type": "int", "param": 123}
+    
+    # int非法值不匹配int路由，而是匹配到str路由
+    response = int_client.get("/int-test/abc")
+    assert response.status_code == 200
+    assert response.json() == {"type": "str", "param": "abc"}
+
+    # 测试float路由
+    float_routes = [
+        Route("/float-test/{item_id:float}", float_handler),
+        Route("/float-test/{item_id:str}", str_handler),
+    ]
+    float_app = ExceptionMiddleware(Router(routes=float_routes))
+    float_client = test_client_factory(float_app)
+    
+    # float类型合法值匹配成功
+    response = float_client.get("/float-test/123.45")
+    assert response.status_code == 200
+    assert response.json() == {"type": "float", "param": 123.45}
+    
+    # float非法值不匹配float路由，而是匹配到str路由
+    response = float_client.get("/float-test/abc")
+    assert response.status_code == 200
+    assert response.json() == {"type": "str", "param": "abc"}
+
+    # 测试uuid路由
+    uuid_routes = [
+        Route("/uuid-test/{item_id:uuid}", uuid_handler),
+        Route("/uuid-test/{item_id:str}", str_handler),
+    ]
+    uuid_app = ExceptionMiddleware(Router(routes=uuid_routes))
+    uuid_client = test_client_factory(uuid_app)
+    
+    # uuid类型合法值匹配成功
+    valid_uuid = "12345678-1234-5678-1234-567812345678"
+    response = uuid_client.get(f"/uuid-test/{valid_uuid}")
+    assert response.status_code == 200
+    assert response.json() == {"type": "uuid", "param": valid_uuid}
+    
+    # uuid非法值不匹配uuid路由，而是匹配到str路由
+    response = uuid_client.get("/uuid-test/abc")
+    assert response.status_code == 200
+    assert response.json() == {"type": "str", "param": "abc"}
+
+    # 测试无后续匹配时返回404
+    no_fallback_routes = [
+        Route("/no-fallback/{item_id:int}", int_handler),
+    ]
+    no_fallback_app = ExceptionMiddleware(Router(routes=no_fallback_routes))
+    no_fallback_client = test_client_factory(no_fallback_app)
+    
+    response = no_fallback_client.get("/no-fallback/abc")
+    assert response.status_code == 404
+
+
+def test_typeerror_not_caught(test_client_factory: TestClientFactory) -> None:
+    # 测试TypeError不会被捕获包装成RequestValidationError
+    from starlette.convertors import Convertor, register_url_convertor
+
+    class TypeErrorConvertor(Convertor[int]):
+        regex = "[^/]+"
+        type_name = "type_error_int"
+
+        def convert(self, value: str) -> int:
+            # 故意抛出TypeError - 例如调用None的方法
+            raise TypeError("This is a TypeError from convertor")
+
+        def to_string(self, value: int) -> str:
+            return str(value)
+
+    try:
+        register_url_convertor("type_error_int", TypeErrorConvertor())
+
+        def handler(request: Request) -> JSONResponse:
+            return JSONResponse({"ok": True})
+
+        routes = [Route("/type-error/{param:type_error_int}", handler)]
+        app = ExceptionMiddleware(Router(routes=routes))
+        client = test_client_factory(app, raise_server_exceptions=False)
+
+        # TypeError不应该被包装成RequestValidationError，而是作为500错误返回
+        response = client.get("/type-error/123")
+        assert response.status_code == 500
+    finally:
+        from starlette.convertors import CONVERTOR_TYPES
+        if "type_error_int" in CONVERTOR_TYPES:
+            del CONVERTOR_TYPES["type_error_int"]
+
+
 def test_non_conversion_exceptions_are_not_caught(test_client_factory: TestClientFactory) -> None:
     # 测试非类型转换异常不会被包装成RequestValidationError
     from starlette.convertors import Convertor, register_url_convertor
@@ -1394,7 +1511,7 @@ def test_non_conversion_exceptions_are_not_caught(test_client_factory: TestClien
             return JSONResponse({"ok": True})
 
         routes = [Route("/buggy/{param:buggy_int}", handler)]
-        app = Router(routes=routes)
+        app = ExceptionMiddleware(Router(routes=routes))
         client = test_client_factory(app, raise_server_exceptions=False)
 
         # RuntimeError不应该被包装，应该作为500错误返回
