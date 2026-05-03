@@ -1084,6 +1084,68 @@ def test_websocket_route_param_convert_success(
         assert text == "Room: 123"
 
 
+def test_websocket_route_path_convertor(
+    test_client_factory: TestClientFactory,
+) -> None:
+    async def websocket_endpoint(websocket: WebSocket) -> None:
+        await websocket.accept()
+        rest = websocket.path_params["rest"]
+        await websocket.send_text(f"Rest: {rest}")
+        await websocket.close()
+
+    app = Starlette(
+        routes=[
+            WebSocketRoute("/ws/{rest:path}", endpoint=websocket_endpoint),
+        ]
+    )
+    client = test_client_factory(app)
+    with client.websocket_connect("/ws/a/b/c") as websocket:
+        text = websocket.receive_text()
+        assert text == "Rest: a/b/c"
+
+
+def test_websocket_route_multiple_convertors(
+    test_client_factory: TestClientFactory,
+) -> None:
+    async def websocket_endpoint(websocket: WebSocket) -> None:
+        await websocket.accept()
+        await websocket.send_text("Connected")
+        await websocket.close()
+
+    app = Starlette(
+        routes=[
+            WebSocketRoute("/ws/{room:int}/{user:str}", endpoint=websocket_endpoint),
+        ]
+    )
+    client = test_client_factory(app)
+    with client.websocket_connect("/ws/123/john") as websocket:
+        text = websocket.receive_text()
+        assert text == "Connected"
+
+
+def test_websocket_route_multiple_convertors_error(
+    test_client_factory: TestClientFactory,
+) -> None:
+    async def websocket_endpoint(websocket: WebSocket) -> None:
+        await websocket.accept()
+        await websocket.send_text("Connected")
+        await websocket.close()
+
+    app = Starlette(
+        routes=[
+            WebSocketRoute("/ws/{room:int}/{user:str}", endpoint=websocket_endpoint),
+        ]
+    )
+    client = test_client_factory(app)
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with client.websocket_connect("/ws/abc/john"):
+            pass  # pragma: no cover
+    assert exc_info.value.code == 1008
+    assert "room" in exc_info.value.reason
+    assert "int" in exc_info.value.reason
+    assert "abc" in exc_info.value.reason
+
+
 def test_mount_repr() -> None:
     route = Mount(
         "/app",
