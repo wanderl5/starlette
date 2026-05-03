@@ -1146,6 +1146,123 @@ def test_websocket_route_multiple_convertors_error(
     assert "abc" in exc_info.value.reason
 
 
+def test_websocket_route_fallback_route(
+    test_client_factory: TestClientFactory,
+) -> None:
+    async def websocket_int_endpoint(websocket: WebSocket) -> None:
+        await websocket.accept()
+        room_id = websocket.path_params["room"]
+        await websocket.send_text(f"Int room: {room_id}")
+        await websocket.close()
+
+    async def websocket_str_endpoint(websocket: WebSocket) -> None:
+        await websocket.accept()
+        room = websocket.path_params["room"]
+        await websocket.send_text(f"Str room: {room}")
+        await websocket.close()
+
+    app = Starlette(
+        routes=[
+            WebSocketRoute("/ws/{room:int}", endpoint=websocket_int_endpoint),
+            WebSocketRoute("/ws/{room:str}", endpoint=websocket_str_endpoint),
+        ],
+    )
+    client = test_client_factory(app)
+    with client.websocket_connect("/ws/abc") as websocket:
+        text = websocket.receive_text()
+        assert text == "Str room: abc"
+    with client.websocket_connect("/ws/123") as websocket:
+        text = websocket.receive_text()
+        assert text == "Int room: 123"
+
+
+def test_websocket_route_custom_convertor_like_error(
+    test_client_factory: TestClientFactory,
+) -> None:
+    async def websocket_date_endpoint(websocket: WebSocket) -> None:
+        await websocket.accept()
+        await websocket.send_text("Connected")
+        await websocket.close()
+
+    app = Starlette(
+        routes=[
+            WebSocketRoute("/ws/{date}", endpoint=websocket_date_endpoint),
+        ],
+    )
+    client = test_client_factory(app)
+    with client.websocket_connect("/ws/abc") as websocket:
+        assert websocket.receive_text() == "Connected"
+
+    app2 = Starlette(
+        routes=[
+            WebSocketRoute("/ws/{value:path}", endpoint=websocket_date_endpoint),
+        ],
+    )
+    client2 = test_client_factory(app2)
+    with client2.websocket_connect("/ws/abc/def") as websocket:
+        assert websocket.receive_text() == "Connected"
+
+
+def test_websocket_route_param_conversion_before_fallback(
+    test_client_factory: TestClientFactory,
+) -> None:
+    async def websocket_int_endpoint(websocket: WebSocket) -> None:
+        await websocket.accept()
+        await websocket.send_text("Should not reach here")
+        await websocket.close()
+
+    async def websocket_str_endpoint(websocket: WebSocket) -> None:
+        await websocket.accept()
+        await websocket.send_text("Str endpoint")
+        await websocket.close()
+
+    app = Starlette(
+        routes=[
+            WebSocketRoute("/ws/{room:int}", endpoint=websocket_int_endpoint),
+            WebSocketRoute("/ws/{room:str}", endpoint=websocket_str_endpoint),
+            WebSocketRoute("/ws/{other:path}", endpoint=websocket_str_endpoint),
+        ],
+    )
+    client = test_client_factory(app)
+    with client.websocket_connect("/ws/abc") as websocket:
+        text = websocket.receive_text()
+        assert text == "Str endpoint"
+
+
+def test_websocket_param_conversion_error_asgi_message(
+    test_client_factory: TestClientFactory,
+) -> None:
+    messages_received: list[dict[str, Any]] = []
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        router = Router(
+            routes=[
+                WebSocketRoute("/ws/{room:int}", endpoint=lambda ws: None),
+            ],
+        )
+        await router(scope, receive, send)
+
+    async def mock_receive() -> Message:
+        return {"type": "websocket.connect"}
+
+    async def mock_send(message: Message) -> None:
+        messages_received.append(message)
+
+    scope = {
+        "type": "websocket",
+        "path": "/ws/abc",
+        "headers": [],
+    }
+    import asyncio
+    asyncio.run(app(scope, mock_receive, mock_send))
+    assert len(messages_received) == 1
+    assert messages_received[0]["type"] == "websocket.close"
+    assert messages_received[0]["code"] == 1008
+    assert "room" in messages_received[0]["reason"]
+    assert "int" in messages_received[0]["reason"]
+    assert "abc" in messages_received[0]["reason"]
+
+
 def test_mount_repr() -> None:
     route = Mount(
         "/app",
