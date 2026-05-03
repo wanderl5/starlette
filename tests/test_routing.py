@@ -1041,6 +1041,49 @@ def test_websocket_route_repr() -> None:
     assert repr(route) == "WebSocketRoute(path='/ws', name='websocket_endpoint')"
 
 
+def test_websocket_route_param_convert_error(
+    test_client_factory: TestClientFactory,
+) -> None:
+    async def websocket_endpoint(websocket: WebSocket) -> None:
+        await websocket.accept()
+        await websocket.send_text("Connected")
+        await websocket.close()
+
+    app = Starlette(
+        routes=[
+            WebSocketRoute("/ws/{room:int}", endpoint=websocket_endpoint),
+        ]
+    )
+    client = test_client_factory(app)
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with client.websocket_connect("/ws/abc"):
+            pass  # pragma: no cover
+    assert exc_info.value.code == 1008
+    assert "room" in exc_info.value.reason
+    assert "int" in exc_info.value.reason
+    assert "abc" in exc_info.value.reason
+
+
+def test_websocket_route_param_convert_success(
+    test_client_factory: TestClientFactory,
+) -> None:
+    async def websocket_endpoint(websocket: WebSocket) -> None:
+        await websocket.accept()
+        room_id = websocket.path_params["room"]
+        await websocket.send_text(f"Room: {room_id}")
+        await websocket.close()
+
+    app = Starlette(
+        routes=[
+            WebSocketRoute("/ws/{room:int}", endpoint=websocket_endpoint),
+        ]
+    )
+    client = test_client_factory(app)
+    with client.websocket_connect("/ws/123") as websocket:
+        text = websocket.receive_text()
+        assert text == "Room: 123"
+
+
 def test_mount_repr() -> None:
     route = Mount(
         "/app",
