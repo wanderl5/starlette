@@ -54,6 +54,46 @@ def test_json_none_response(test_client_factory: TestClientFactory) -> None:
     assert response.content == b"null"
 
 
+def test_json_response_with_datetime_and_default(test_client_factory: TestClientFactory) -> None:
+    import datetime
+    now = datetime.datetime.now(tz=datetime.timezone.utc)
+    
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        def default(obj):
+            if isinstance(obj, datetime.datetime):
+                return obj.isoformat()
+            raise TypeError(f"Object of type {type(obj)} is not JSON serializable")
+        
+        response = JSONResponse({"time": now}, default=default)
+        await response(scope, receive, send)
+
+    client = test_client_factory(app)
+    response = client.get("/")
+    data = response.json()
+    assert "time" in data
+    assert data["time"] == now.isoformat()
+
+
+def test_json_response_with_default_none(test_client_factory: TestClientFactory) -> None:
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        response = JSONResponse({"key": "value"}, default=None)
+        await response(scope, receive, send)
+
+    client = test_client_factory(app)
+    response = client.get("/")
+    assert response.json() == {"key": "value"}
+
+
+def test_json_response_without_default_backward_compatibility(test_client_factory: TestClientFactory) -> None:
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        response = JSONResponse({"key": "value", "number": 123, "list": [1, 2, 3]})
+        await response(scope, receive, send)
+
+    client = test_client_factory(app)
+    response = client.get("/")
+    assert response.json() == {"key": "value", "number": 123, "list": [1, 2, 3]}
+
+
 def test_redirect_response(test_client_factory: TestClientFactory) -> None:
     async def app(scope: Scope, receive: Receive, send: Send) -> None:
         if scope["path"] == "/":

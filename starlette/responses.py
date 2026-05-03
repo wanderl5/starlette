@@ -188,7 +188,9 @@ class JSONResponse(Response):
         headers: Mapping[str, str] | None = None,
         media_type: str | None = None,
         background: BackgroundTask | None = None,
+        default: Callable[[Any], Any] | None = None,
     ) -> None:
+        self.default = default
         super().__init__(content, status_code, headers, media_type, background)
 
     def render(self, content: Any) -> bytes:
@@ -198,6 +200,7 @@ class JSONResponse(Response):
             allow_nan=False,
             indent=None,
             separators=(",", ":"),
+            default=self.default,
         ).encode("utf-8")
 
 
