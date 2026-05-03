@@ -334,7 +334,10 @@ class WebSocketRoute(BaseRoute):
             convertor = CONVERTOR_TYPES[convertor_type]
 
             path_regex += re.escape(path[idx : match.start()])
-            path_regex += f"(?P<{param_name}>[^/]+)"
+            if convertor_type == "path":
+                path_regex += f"(?P<{param_name}>.*)"
+            else:
+                path_regex += f"(?P<{param_name}>[^/]+)"
 
             path_format += path[idx : match.start()]
             path_format += "{%s}" % param_name
