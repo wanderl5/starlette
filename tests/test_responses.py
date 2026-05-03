@@ -654,6 +654,123 @@ async def test_streaming_response_on_client_disconnects() -> None:
 
 
 @pytest.mark.anyio
+async def test_streaming_response_aclose_called_on_disconnect() -> None:
+    aclose_called = False
+
+    async def receive_disconnect() -> Message:
+        raise NotImplementedError
+
+    async def send(message: Message) -> None:
+        if message["type"] == "http.response.body":
+            raise OSError
+
+    class TestAsyncIterator:
+        def __init__(self) -> None:
+            self._called = 0
+
+        def __aiter__(self) -> TestAsyncIterator:
+            return self
+
+        async def __anext__(self) -> str:
+            if self._called == 5:
+                raise StopAsyncIteration()
+            self._called += 1
+            return str(self._called)
+
+        async def aclose(self) -> None:
+            nonlocal aclose_called
+            aclose_called = True
+
+    stream = TestAsyncIterator()
+    response = StreamingResponse(content=stream)
+
+    with anyio.move_on_after(1) as cancel_scope:
+        with pytest.raises(ClientDisconnect):
+            await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive_disconnect, send)
+    assert not cancel_scope.cancel_called, "Content streaming should stop itself."
+    assert aclose_called, "aclose() should be called when client disconnects"
+
+
+@pytest.mark.anyio
+async def test_streaming_response_aclose_called_on_normal_completion() -> None:
+    aclose_called = False
+
+    async def receive() -> Message:
+        return {"type": "http.disconnect"}
+
+    async def send(message: Message) -> None:
+        pass
+
+    class TestAsyncIterator:
+        def __init__(self) -> None:
+            self._called = 0
+
+        def __aiter__(self) -> TestAsyncIterator:
+            return self
+
+        async def __anext__(self) -> str:
+            if self._called == 3:
+                raise StopAsyncIteration()
+            self._called += 1
+            return str(self._called)
+
+        async def aclose(self) -> None:
+            nonlocal aclose_called
+            aclose_called = True
+
+    stream = TestAsyncIterator()
+    response = StreamingResponse(content=stream)
+
+    await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
+    assert aclose_called, "aclose() should be called when iteration completes normally"
+
+
+@pytest.mark.anyio
+async def test_streaming_response_aclose_called_with_async_with() -> None:
+    async_with_exited = False
+
+    async def receive_disconnect() -> Message:
+        raise NotImplementedError
+
+    async def send(message: Message) -> None:
+        if message["type"] == "http.response.body":
+            raise OSError
+
+    class AsyncWithIterator:
+        def __init__(self) -> None:
+            self._called = 0
+
+        def __aiter__(self) -> AsyncWithIterator:
+            return self
+
+        async def __anext__(self) -> str:
+            if self._called == 5:
+                raise StopAsyncIteration()
+            self._called += 1
+            return str(self._called)
+
+        async def __aenter__(self) -> None:
+            pass
+
+        async def __aexit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+            nonlocal async_with_exited
+            async_with_exited = True
+
+        async def aclose(self) -> None:
+            nonlocal async_with_exited
+            async_with_exited = True
+
+    stream = AsyncWithIterator()
+    response = StreamingResponse(content=stream)
+
+    with anyio.move_on_after(1) as cancel_scope:
+        with pytest.raises(ClientDisconnect):
+            await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive_disconnect, send)
+    assert not cancel_scope.cancel_called, "Content streaming should stop itself."
+    assert async_with_exited, "aclose() should be called when client disconnects"
+
+
+@pytest.mark.anyio
 async def test_streaming_response_runs_background_on_websocket_scope() -> None:
     background_called = False
     sent: list[Message] = []
