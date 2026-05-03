@@ -318,7 +318,43 @@ class WebSocketRoute(BaseRoute):
             for cls, args, kwargs in reversed(middleware):
                 self.app = cls(self.app, *args, **kwargs)
 
-        self.path_regex, self.path_format, self.param_convertors = compile_path(path)
+        self.path_regex, self.path_format, self.param_convertors = self._compile_path_with_relaxed_regex(path)
+
+    def _compile_path_with_relaxed_regex(self, path: str) -> tuple[Pattern[str], str, dict[str, Convertor[Any]]]:
+        path_regex = "^"
+        path_format = ""
+        duplicated_params: set[str] = set()
+
+        idx = 0
+        param_convertors = {}
+        for match in PARAM_REGEX.finditer(path):
+            param_name, convertor_type = match.groups("str")
+            convertor_type = convertor_type.lstrip(":")
+            assert convertor_type in CONVERTOR_TYPES, f"Unknown path convertor '{convertor_type}'"
+            convertor = CONVERTOR_TYPES[convertor_type]
+
+            path_regex += re.escape(path[idx : match.start()])
+            path_regex += f"(?P<{param_name}>[^/]+)"
+
+            path_format += path[idx : match.start()]
+            path_format += "{%s}" % param_name
+
+            if param_name in param_convertors:
+                duplicated_params.add(param_name)
+
+            param_convertors[param_name] = convertor
+
+            idx = match.end()
+
+        if duplicated_params:
+            names = ", ".join(sorted(duplicated_params))
+            ending = "s" if len(duplicated_params) > 1 else ""
+            raise ValueError(f"Duplicated param name{ending} {names} at path {path}")
+
+        path_regex += re.escape(path[idx:]) + "$"
+        path_format += path[idx:]
+
+        return re.compile(path_regex), path_format, param_convertors
 
     def matches(self, scope: Scope) -> tuple[Match, Scope]:
         path_params: dict[str, Any]
@@ -328,7 +364,18 @@ class WebSocketRoute(BaseRoute):
             if match:
                 matched_params = match.groupdict()
                 for key, value in matched_params.items():
-                    matched_params[key] = self.param_convertors[key].convert(value)
+                    try:
+                        matched_params[key] = self.param_convertors[key].convert(value)
+                    except Exception:
+                        convertor_type = list(CONVERTOR_TYPES.keys())[
+                            list(CONVERTOR_TYPES.values()).index(self.param_convertors[key])
+                        ]
+                        child_scope = {
+                            "endpoint": self.endpoint,
+                            "path_params": {},
+                            "websocket_param_error": f"Invalid '{key}' parameter. Expected type '{convertor_type}', got '{value}'.",
+                        }
+                        return Match.FULL, child_scope
                 path_params = dict(scope.get("path_params", {}))
                 path_params.update(matched_params)
                 child_scope = {"endpoint": self.endpoint, "path_params": path_params}
@@ -347,7 +394,12 @@ class WebSocketRoute(BaseRoute):
         return URLPath(path=path, protocol="websocket")
 
     async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
-        await self.app(scope, receive, send)
+        if "websocket_param_error" in scope:
+            error_reason = scope["websocket_param_error"]
+            websocket_close = WebSocketClose(code=1008, reason=error_reason)
+            await websocket_close(scope, receive, send)
+        else:
+            await self.app(scope, receive, send)
 
     def __eq__(self, other: Any) -> bool:
         return isinstance(other, WebSocketRoute) and self.path == other.path and self.endpoint == other.endpoint
