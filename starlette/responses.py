@@ -6,6 +6,7 @@ import json
 import os
 import stat
 import sys
+from asyncio import CancelledError
 from collections.abc import AsyncIterable, Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import datetime
 from email.utils import format_datetime, formatdate
@@ -247,13 +248,26 @@ class StreamingResponse(Response):
 
     async def stream_response(self, send: Send) -> None:
         await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
+        close_iterator = False
         try:
             async for chunk in self.body_iterator:
                 if not isinstance(chunk, bytes | memoryview):
                     chunk = chunk.encode(self.charset)
                 await send({"type": "http.response.body", "body": chunk, "more_body": True})
+        except (ClientDisconnect, OSError):
+            close_iterator = True
+            raise ClientDisconnect()
+        except CancelledError:
+            close_iterator = True
+            raise
+        except Exception:
+            close_iterator = True
+            raise
+        except BaseException:
+            close_iterator = True
+            raise
         finally:
-            if hasattr(self.body_iterator, "aclose"):
+            if close_iterator and hasattr(self.body_iterator, "aclose"):
                 await self.body_iterator.aclose()
         await send({"type": "http.response.body", "body": b"", "more_body": False})
 
