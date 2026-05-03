@@ -260,12 +260,6 @@ class StreamingResponse(Response):
         except CancelledError:
             close_iterator = True
             raise
-        except Exception:
-            close_iterator = True
-            raise
-        except BaseException:
-            close_iterator = True
-            raise
         finally:
             if close_iterator and hasattr(self.body_iterator, "aclose"):
                 await self.body_iterator.aclose()

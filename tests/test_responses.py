@@ -761,7 +761,7 @@ async def test_streaming_response_aclose_called_with_async_with() -> None:
         with pytest.raises(ClientDisconnect):
             await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive_disconnect, send)
     assert not cancel_scope.cancel_called, "Content streaming should stop itself."
-    assert finally_block_executed or async_with_exited, "finally block should be executed when client disconnects"
+    assert finally_block_executed and async_with_exited, "both finally block and async with __aexit__ should be executed when client disconnects"
 
 
 @pytest.mark.anyio
